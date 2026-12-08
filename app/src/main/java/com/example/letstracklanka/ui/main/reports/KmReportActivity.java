@@ -1,7 +1,6 @@
 package com.example.letstracklanka.ui.main.reports;
 
 import android.os.Bundle;
-import android.util.Log;
 import android.view.View;
 import android.widget.TextView;
 
@@ -11,15 +10,23 @@ import androidx.recyclerview.widget.LinearLayoutManager;
 import androidx.recyclerview.widget.RecyclerView;
 
 import com.example.letstracklanka.R;
+import com.example.letstracklanka.data.model.DailyStatResponse;
 import com.example.letstracklanka.data.model.VehicleStatsResponse;
 import com.example.letstracklanka.data.remote.ApiClient;
 import com.example.letstracklanka.data.remote.ApiService;
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
+import com.example.letstracklanka.ui.common.EdgeToEdge;
+import com.example.letstracklanka.ui.common.EmptyState;
+import com.example.letstracklanka.ui.common.Figures;
+import com.example.letstracklanka.ui.common.InlineBanner;
+import com.example.letstracklanka.ui.common.RowDividers;
+import com.example.letstracklanka.ui.common.StatTile;
+import com.example.letstracklanka.ui.common.TopBar;
+import com.example.letstracklanka.utils.ApiErrors;
+import com.example.letstracklanka.utils.ApiJson;
 
-import java.text.SimpleDateFormat;
-import java.util.Locale;
-import java.util.TimeZone;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 
 import okhttp3.ResponseBody;
 import retrofit2.Call;
@@ -27,218 +34,135 @@ import retrofit2.Callback;
 import retrofit2.Response;
 
 /**
- * KM Report -- report generation feature. Previously this card just opened
- * ValueActivity (the live Value/Stats screen) with a fixed range, but that
- * screen is a single Today/Week/Month/All snapshot with one chart metric at
- * a time -- it has no per-day itemized view, which is what an actual
- * exportable/reviewable report needs. This is a dedicated screen instead:
- * period totals up top (same numbers ValueActivity shows), plus a full,
- * scrollable day-by-day breakdown below so every day in the picked range
- * (whether that's a 3-day span or the full 90-day cap) can be inspected
- * individually rather than only as one aggregated chart bar.
- *
- * Reuses the EXISTING GetStatsForRangeAsync endpoint (built for ValueActivity's
- * report mode) -- that response already returns a DailyBreakdown entry per
- * calendar day in the range (Sri Lanka local time), which is exactly the
- * per-day detail this screen needed. No new backend surface, no new cost.
- *
- * ValueActivity's own EXTRA_REPORT_FROM_MILLIS/EXTRA_REPORT_TO_MILLIS report
- * mode is now unused dead code following this change (nothing launches it in
- * report mode anymore) -- left in place rather than ripped out in the same
- * change that replaces its only caller; worth a follow-up cleanup pass.
+ * Distance report: totals for the chosen days, then one row per day (newest first). One call to
+ * GET api/VehicleStats/{id}/range, whose response already carries a breakdown per local day; the server
+ * checks the caller may see the vehicle and caps the range at 90 days. No Toast or dialog.
  */
 public class KmReportActivity extends AppCompatActivity {
 
-    public static final String EXTRA_VEHICLE_ID = "extra_vehicle_id";
-    public static final String EXTRA_VEHICLE_NAME = "extra_vehicle_name";
-    public static final String EXTRA_FROM_MILLIS = "extra_from_millis";
-    public static final String EXTRA_TO_MILLIS = "extra_to_millis";
+    public static final String EXTRA_VEHICLE_ID = ReportRange.EXTRA_VEHICLE_ID;
+    public static final String EXTRA_VEHICLE_NAME = ReportRange.EXTRA_VEHICLE_NAME;
+    public static final String EXTRA_FROM_MILLIS = ReportRange.EXTRA_FROM_MILLIS;
+    public static final String EXTRA_TO_MILLIS = ReportRange.EXTRA_TO_MILLIS;
 
-    private ApiService mainApiService;
-    private String vehicleId;
-    private long fromMillis;
-    private long toMillis;
+    private ApiService api;
+    private ReportRange range;
 
-    private TextView tvVehicleName, tvRange;
-    private TextView tvDistanceValue, tvTripsValue, tvStopsValue;
-    private TextView tvAvgSpeedValue, tvMaxSpeedValue, tvIgnitionOnValue;
-    private TextView tvOverspeedSummary;
-    private TextView tvErrorBannerMessage, tvErrorBannerRetry;
-    private View errorBanner, progressBar, layoutEmptyState, layoutSummary;
-    private RecyclerView rvDailyBreakdown;
+    private InlineBanner banner;
+    private EmptyState empty;
+    private View progress, summary;
+    private TextView tvOverspeed;
+    private StatTile distance, engineOn, trips, stops, topSpeed;
     private KmReportDailyAdapter adapter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
         setContentView(R.layout.activity_km_report);
+        range = ReportRange.from(getIntent());
+        TopBar.bind(this, getString(R.string.st_report_title_distance), range.plate, range.label(this));
+        EdgeToEdge.padBottom(findViewById(R.id.kmContent));
 
-        mainApiService = ApiClient.getClient().create(ApiService.class);
+        api = ApiClient.getClient().create(ApiService.class);
+        banner = InlineBanner.in(this);
+        empty = new EmptyState(findViewById(R.id.emptyState));
+        progress = findViewById(R.id.kmProgress);
+        summary = findViewById(R.id.kmSummary);
+        tvOverspeed = findViewById(R.id.tvKmOverspeed);
 
-        vehicleId = getIntent().getStringExtra(EXTRA_VEHICLE_ID);
-        String vehicleName = getIntent().getStringExtra(EXTRA_VEHICLE_NAME);
-        fromMillis = getIntent().getLongExtra(EXTRA_FROM_MILLIS, -1);
-        toMillis = getIntent().getLongExtra(EXTRA_TO_MILLIS, -1);
+        android.view.ViewGroup tiles = findViewById(R.id.kmTiles);
+        StatTile[] top = StatTile.row(tiles, 2, 8, 0);
+        distance = top[0].label(getString(R.string.st_km_distance), R.drawable.ic_st_route).big(true);
+        engineOn = top[1].label(getString(R.string.st_km_engine_on), R.drawable.ic_st_clock).big(true);
+        StatTile[] second = StatTile.row(tiles, 3, 8, 8);
+        trips = second[0].label(getString(R.string.st_km_trips), R.drawable.ic_st_flag);
+        stops = second[1].label(getString(R.string.st_km_stops), R.drawable.ic_st_stop);
+        topSpeed = second[2].label(getString(R.string.st_km_top_speed), R.drawable.ic_st_gauge);
 
-        initViews();
+        RecyclerView list = findViewById(R.id.rvKmDailyBreakdown);
+        list.setLayoutManager(new LinearLayoutManager(this));
+        adapter = new KmReportDailyAdapter();
+        list.setAdapter(adapter);
+        RowDividers.attach(list, false);
 
-        if (tvVehicleName != null && vehicleName != null && !vehicleName.trim().isEmpty()) {
-            tvVehicleName.setText("KM Report — " + vehicleName);
-        }
-
-        SimpleDateFormat displayFmt = new SimpleDateFormat("d MMM yyyy", Locale.US);
-        if (tvRange != null && fromMillis > 0 && toMillis > 0) {
-            tvRange.setText(displayFmt.format(new java.util.Date(fromMillis))
-                    + " – " + displayFmt.format(new java.util.Date(toMillis)));
-        }
-
-        if (vehicleId == null || fromMillis <= 0 || toMillis <= fromMillis) {
-            showErrorBanner("Missing report parameters. Go back and try again.", null);
+        if (!range.valid()) {
+            progress.setVisibility(View.GONE);
+            banner.showError(R.string.st_report_missing, null);
             return;
         }
-
-        fetchReport();
+        load();
     }
 
-    private void initViews() {
-        View btnBack = findViewById(R.id.btnBackKmReport);
-        if (btnBack != null) btnBack.setOnClickListener(v -> finish());
-
-        tvVehicleName = findViewById(R.id.tvKmReportVehicleName);
-        tvRange = findViewById(R.id.tvKmReportRange);
-
-        layoutSummary = findViewById(R.id.layoutKmReportSummary);
-        tvDistanceValue = findViewById(R.id.tvKmDistanceValue);
-        tvTripsValue = findViewById(R.id.tvKmTripsValue);
-        tvStopsValue = findViewById(R.id.tvKmStopsValue);
-        tvAvgSpeedValue = findViewById(R.id.tvKmAvgSpeedValue);
-        tvMaxSpeedValue = findViewById(R.id.tvKmMaxSpeedValue);
-        tvIgnitionOnValue = findViewById(R.id.tvKmIgnitionOnValue);
-        tvOverspeedSummary = findViewById(R.id.tvKmOverspeedSummary);
-
-        errorBanner = findViewById(R.id.errorBanner);
-        tvErrorBannerMessage = findViewById(R.id.tvErrorBannerMessage);
-        tvErrorBannerRetry = findViewById(R.id.tvErrorBannerRetry);
-        progressBar = findViewById(R.id.progressKmReport);
-        layoutEmptyState = findViewById(R.id.layoutEmptyState);
-        rvDailyBreakdown = findViewById(R.id.rvKmDailyBreakdown);
-
-        if (tvErrorBannerRetry != null) tvErrorBannerRetry.setOnClickListener(v -> fetchReport());
-
-        rvDailyBreakdown.setLayoutManager(new LinearLayoutManager(this));
-        adapter = new KmReportDailyAdapter();
-        rvDailyBreakdown.setAdapter(adapter);
-    }
-
-    private void fetchReport() {
-        hideErrorBanner();
-        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
-        if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
-        if (layoutSummary != null) layoutSummary.setVisibility(View.GONE);
-        if (rvDailyBreakdown != null) rvDailyBreakdown.setVisibility(View.GONE);
-
-        String fromIso = toIsoUtc(fromMillis);
-        String toIso = toIsoUtc(toMillis);
-
-        mainApiService.getVehicleStatsForRange(vehicleId, fromIso, toIso).enqueue(new Callback<ResponseBody>() {
+    private void load() {
+        progress.setVisibility(View.VISIBLE);
+        api.getVehicleStatsForRange(range.vehicleId, range.fromIso(), range.toIso()).enqueue(new Callback<ResponseBody>() {
             @Override
             public void onResponse(@NonNull Call<ResponseBody> call, @NonNull Response<ResponseBody> response) {
-                if (progressBar != null) progressBar.setVisibility(View.GONE);
-                try (ResponseBody body = response.body()) {
-                    if (response.isSuccessful() && body != null) {
-                        VehicleStatsResponse stats = extractObject(body.string());
-                        renderReport(stats);
-                    } else {
-                        Log.w("KmReport", "fetchReport failed, code " + response.code());
-                        showErrorBanner("Couldn't load this report (code " + response.code() + ")", KmReportActivity.this::fetchReport);
-                    }
-                } catch (Exception e) {
-                    Log.e("KmReport", "fetchReport parse error", e);
-                    showErrorBanner("Something went wrong loading this report.", KmReportActivity.this::fetchReport);
+                if (isFinishing() || isDestroyed()) {
+                    ApiErrors.close(response);
+                    return;
                 }
+                progress.setVisibility(View.GONE);
+                VehicleStatsResponse stats = null;
+                if (response.isSuccessful()) {
+                    try (ResponseBody body = response.body()) {
+                        if (body != null) stats = ApiJson.object(body.string(), VehicleStatsResponse.class);
+                    } catch (Exception ignored) {
+                        stats = null;
+                    }
+                    if (stats == null) {
+                        banner.showError(R.string.st_report_load_failed, () -> load());
+                        return;
+                    }
+                    render(stats);
+                    return;
+                }
+                if (response.code() == 401) {
+                    ApiErrors.close(response);
+                    banner.showError(R.string.st_error_session_expired, null);
+                    return;
+                }
+                // 4xx carry the server's own words (e.g. the 90-day limit); 5xx never shown.
+                banner.showError(ApiErrors.read(response, getString(R.string.st_report_load_failed)).message, () -> load());
             }
 
             @Override
             public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable t) {
-                if (progressBar != null) progressBar.setVisibility(View.GONE);
-                Log.e("KmReport", "fetchReport network error", t);
-                showErrorBanner("Network error — check your connection.", KmReportActivity.this::fetchReport);
+                if (isFinishing() || isDestroyed()) return;
+                progress.setVisibility(View.GONE);
+                banner.showError(R.string.st_error_network, () -> load());
             }
         });
     }
 
-    private void renderReport(VehicleStatsResponse stats) {
-        if (stats == null || (stats.getTotalTripCount() == 0 && stats.getTotalStopCount() == 0)) {
-            if (layoutSummary != null) layoutSummary.setVisibility(View.GONE);
-            if (rvDailyBreakdown != null) rvDailyBreakdown.setVisibility(View.GONE);
-            if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.VISIBLE);
+    private void render(VehicleStatsResponse stats) {
+        if (stats.getTotalTripCount() == 0 && stats.getTotalStopCount() == 0 && stats.getTotalDistanceKm() <= 0) {
+            summary.setVisibility(View.GONE);
+            empty.show(getString(R.string.st_km_empty_title), getString(R.string.st_km_empty_body), null, null);
             return;
         }
+        empty.hide();
+        summary.setVisibility(View.VISIBLE);
 
-        if (layoutSummary != null) layoutSummary.setVisibility(View.VISIBLE);
-        if (rvDailyBreakdown != null) rvDailyBreakdown.setVisibility(View.VISIBLE);
-        if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
+        distance.value(Figures.km(stats.getTotalDistanceKm()), getString(R.string.st_fig_km_unit));
+        engineOn.value(Figures.hoursMinutes(this, stats.getTotalIgnitionOnMinutes()), null);
+        trips.value(Figures.count(stats.getTotalTripCount()), null);
+        stops.value(Figures.count(stats.getTotalStopCount()), null);
+        topSpeed.value(Figures.speed(stats.getMaxSpeed()), getString(R.string.st_fig_kmh));
 
-        if (tvDistanceValue != null) tvDistanceValue.setText(String.format(Locale.US, "%.1f km", stats.getTotalDistanceKm()));
-        if (tvTripsValue != null) tvTripsValue.setText(String.valueOf(stats.getTotalTripCount()));
-        if (tvStopsValue != null) tvStopsValue.setText(String.valueOf(stats.getTotalStopCount()));
-        if (tvAvgSpeedValue != null) tvAvgSpeedValue.setText(String.format(Locale.US, "%.0f km/h", stats.getAverageSpeed()));
-        if (tvMaxSpeedValue != null) tvMaxSpeedValue.setText(String.format(Locale.US, "%.0f km/h", stats.getMaxSpeed()));
-        if (tvIgnitionOnValue != null) tvIgnitionOnValue.setText(formatMinutes(stats.getTotalIgnitionOnMinutes()));
+        int over = stats.getOverspeedIncidentCount();
+        String avg = Figures.speed(stats.getAverageSpeed());
+        tvOverspeed.setText(over > 0
+                ? getResources().getQuantityString(R.plurals.st_km_overspeed, over, over, avg)
+                : getString(R.string.st_km_no_overspeed, avg));
 
-        if (tvOverspeedSummary != null) {
-            int count = stats.getOverspeedIncidentCount();
-            tvOverspeedSummary.setText((count == 1 ? "1 overspeed incident" : count + " overspeed incidents") + " in this period");
+        // The API lists days oldest first (for charts); a report reads newest first.
+        List<DailyStatResponse> days = new ArrayList<>();
+        if (stats.getDailyBreakdown() != null) {
+            for (DailyStatResponse d : stats.getDailyBreakdown()) if (d != null) days.add(d);
         }
-
-        // Most-recent-day-first, matching StopReportAdapter/TripHistoryActivity's
-        // convention elsewhere in this app -- the API returns DailyBreakdown in
-        // chronological (ascending) order for the chart use case ValueActivity
-        // was built for, but a report list reads better newest-first.
-        java.util.List<com.example.letstracklanka.data.model.DailyStatResponse> daily = stats.getDailyBreakdown();
-        java.util.List<com.example.letstracklanka.data.model.DailyStatResponse> reversed = new java.util.ArrayList<>(daily != null ? daily : java.util.Collections.emptyList());
-        java.util.Collections.reverse(reversed);
-        adapter.updateDays(reversed);
-    }
-
-    private String formatMinutes(double totalMinutes) {
-        int hours = (int) (totalMinutes / 60);
-        int minutes = (int) (totalMinutes % 60);
-        if (hours == 0) return minutes + "m";
-        return hours + "h " + minutes + "m";
-    }
-
-    private String toIsoUtc(long epochMillis) {
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return sdf.format(new java.util.Date(epochMillis));
-    }
-
-    private void showErrorBanner(String message, Runnable retryAction) {
-        if (errorBanner == null) return;
-        if (tvErrorBannerMessage != null) tvErrorBannerMessage.setText(message);
-        if (tvErrorBannerRetry != null) {
-            tvErrorBannerRetry.setOnClickListener(retryAction != null ? v -> { hideErrorBanner(); retryAction.run(); } : null);
-        }
-        errorBanner.setVisibility(View.VISIBLE);
-    }
-
-    private void hideErrorBanner() {
-        if (errorBanner != null) errorBanner.setVisibility(View.GONE);
-    }
-
-    private VehicleStatsResponse extractObject(String json) {
-        if (json == null || json.trim().isEmpty()) return null;
-        try {
-            Gson gson = new Gson();
-            JsonObject root = gson.fromJson(json, JsonObject.class);
-            if (root != null && root.has("data") && root.get("data").isJsonObject()) {
-                return gson.fromJson(root.getAsJsonObject("data"), VehicleStatsResponse.class);
-            }
-            return null;
-        } catch (Exception e) {
-            Log.e("KmReport", "extractObject error", e);
-            return null;
-        }
+        Collections.reverse(days);
+        adapter.updateDays(days);
     }
 }

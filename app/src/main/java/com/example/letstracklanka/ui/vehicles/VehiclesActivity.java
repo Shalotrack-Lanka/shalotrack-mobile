@@ -422,6 +422,9 @@ public class VehiclesActivity extends AppCompatActivity {
                 getString(R.string.st_vehicle_statistics_detail), false, x -> {
                     Intent i = new Intent(this, ValueActivity.class);
                     i.putExtra(ValueActivity.EXTRA_VEHICLE_ID, vehicleId);
+                    i.putExtra(ValueActivity.EXTRA_VEHICLE_NAME, v.getVehicleNumber());
+                    i.putExtra(ValueActivity.EXTRA_VEHICLE_MODEL,
+                            ((v.getMake() == null ? "" : v.getMake()) + " " + (v.getModel() == null ? "" : v.getModel())).trim());
                     startActivity(i);
                 });
         ((TextView) manageLabel).setText(owner ? R.string.st_vehicle_section_manage : R.string.st_vehicle_section_more);

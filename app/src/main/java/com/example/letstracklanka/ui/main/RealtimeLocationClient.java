@@ -37,9 +37,15 @@ public class RealtimeLocationClient {
         void onLocationUpdated(RealtimeLocationPayload payload);
     }
 
+    /** The server re-checks access every minute and sends "AccessEnded" (with the vehicle id) when it is gone. */
+    public interface AccessEndedListener {
+        void onAccessEnded(String vehicleId);
+    }
+
     private HubConnection hubConnection;
     private String pendingVehicleId;
     private LocationUpdateListener listener;
+    private volatile AccessEndedListener accessEndedListener;
     private final android.os.Handler reconnectHandler = new android.os.Handler(android.os.Looper.getMainLooper());
     private static final long RECONNECT_DELAY_MS = 5000;
     private volatile boolean intentionalStop = false;
@@ -59,6 +65,10 @@ public class RealtimeLocationClient {
                 .build();
 
         hubConnection.on("LocationUpdated", this::handlePayload, JsonObject.class);
+        hubConnection.on("AccessEnded", id -> {
+            AccessEndedListener l = accessEndedListener;
+            if (l != null && id != null) l.onAccessEnded(id);
+        }, String.class);
 
         hubConnection.start()
                 .subscribe(
@@ -141,6 +151,11 @@ public class RealtimeLocationClient {
             if (previous != null) hubConnection.send("LeaveVehicleGroup", previous);
             hubConnection.send("JoinVehicleGroup", vehicleId);
         }
+    }
+
+    /** Called on the SignalR thread: post to the main thread before touching views. */
+    public void setAccessEndedListener(AccessEndedListener l) {
+        this.accessEndedListener = l;
     }
 
     public String getVehicleId() {

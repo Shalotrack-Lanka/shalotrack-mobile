@@ -1,8 +1,9 @@
 package com.example.letstracklanka.ui.main.reports;
 
 import android.os.Bundle;
-import android.util.Log;
+import android.view.LayoutInflater;
 import android.view.View;
+import android.view.ViewGroup;
 import android.widget.TextView;
 
 import androidx.annotation.NonNull;
@@ -15,17 +16,20 @@ import com.example.letstracklanka.data.model.AlertReportResponse;
 import com.example.letstracklanka.data.model.AlertResponse;
 import com.example.letstracklanka.data.remote.ApiClient;
 import com.example.letstracklanka.data.remote.ApiService;
+import com.example.letstracklanka.ui.common.EdgeToEdge;
+import com.example.letstracklanka.ui.common.EmptyState;
+import com.example.letstracklanka.ui.common.Figures;
+import com.example.letstracklanka.ui.common.InlineBanner;
+import com.example.letstracklanka.ui.common.Pill;
+import com.example.letstracklanka.ui.common.TopBar;
 import com.example.letstracklanka.ui.main.AlertAdapter;
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
+import com.example.letstracklanka.utils.ApiErrors;
+import com.example.letstracklanka.utils.ApiJson;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.EnumMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.TimeZone;
 
 import okhttp3.ResponseBody;
 import retrofit2.Call;
@@ -33,219 +37,143 @@ import retrofit2.Callback;
 import retrofit2.Response;
 
 /**
- * Alert Report -- report generation feature. Distinct from AlertsActivity
- * (the drawer's live, unranged notification feed): this requires a
- * specific vehicle + date range (picked via ReportFilterBottomSheet) and
- * shows a per-type count summary on top of the full list for that window.
- * Backed by GET api/Alerts/report, not GET api/Alerts.
- *
- * Reuses AlertAdapter as-is for the list (day-grouped, same visual
- * language as the live feed) rather than building a parallel row layout --
- * a report reads exactly like the feed, just bounded to a chosen window.
- * Taps are intentionally inert here (see onAlertClicked below): a report
- * is a read-only snapshot, not a place to mutate read/unread state as a
- * side effect of looking at it.
+ * Alert report (GET api/Alerts/report): how many alerts of each kind in the chosen days, then every alert,
+ * grouped by day with the same rows as the Alerts tab. A report is a read-only snapshot: tapping a row
+ * does nothing and opening it never marks alerts as read. No Toast or dialog.
  */
 public class AlertReportActivity extends AppCompatActivity {
 
-    public static final String EXTRA_VEHICLE_ID = "extra_vehicle_id";
-    public static final String EXTRA_VEHICLE_NAME = "extra_vehicle_name";
-    public static final String EXTRA_FROM_MILLIS = "extra_from_millis";
-    public static final String EXTRA_TO_MILLIS = "extra_to_millis";
+    public static final String EXTRA_VEHICLE_ID = ReportRange.EXTRA_VEHICLE_ID;
+    public static final String EXTRA_VEHICLE_NAME = ReportRange.EXTRA_VEHICLE_NAME;
+    public static final String EXTRA_FROM_MILLIS = ReportRange.EXTRA_FROM_MILLIS;
+    public static final String EXTRA_TO_MILLIS = ReportRange.EXTRA_TO_MILLIS;
 
-    private ApiService mainApiService;
-    private String vehicleId;
-    private long fromMillis;
-    private long toMillis;
+    private ApiService api;
+    private ReportRange range;
 
-    private TextView tvVehicleName, tvRange, tvSummary;
-    private TextView tvErrorBannerMessage, tvErrorBannerRetry;
-    private View errorBanner, progressBar, layoutEmptyState;
-    private RecyclerView rvAlerts;
+    private InlineBanner banner;
+    private EmptyState empty;
+    private View progress, summary, note;
+    private TextView tvTotal, tvTotalLabel;
+    private ViewGroup counts;
+    private RecyclerView list;
     private AlertAdapter adapter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
         setContentView(R.layout.activity_alert_report);
+        range = ReportRange.from(getIntent());
+        TopBar.bind(this, getString(R.string.st_report_title_alerts), range.plate, range.label(this));
+        EdgeToEdge.padBottom(findViewById(R.id.alertReportContent));
 
-        mainApiService = ApiClient.getClient().create(ApiService.class);
+        api = ApiClient.getClient().create(ApiService.class);
+        banner = InlineBanner.in(this);
+        empty = new EmptyState(findViewById(R.id.emptyState));
+        progress = findViewById(R.id.alertReportProgress);
+        summary = findViewById(R.id.alertSummary);
+        note = findViewById(R.id.tvAlertReportNote);
+        tvTotal = findViewById(R.id.tvAlertReportTotal);
+        tvTotalLabel = findViewById(R.id.tvAlertReportTotalLabel);
+        counts = findViewById(R.id.groupAlertCounts);
+        list = findViewById(R.id.rvAlertReport);
 
-        vehicleId = getIntent().getStringExtra(EXTRA_VEHICLE_ID);
-        String vehicleName = getIntent().getStringExtra(EXTRA_VEHICLE_NAME);
-        fromMillis = getIntent().getLongExtra(EXTRA_FROM_MILLIS, -1);
-        toMillis = getIntent().getLongExtra(EXTRA_TO_MILLIS, -1);
+        list.setLayoutManager(new LinearLayoutManager(this));
+        adapter = new AlertAdapter(new ArrayList<>(), alert -> { /* read-only */ });
+        list.setAdapter(adapter);
 
-        initViews();
-
-        if (tvVehicleName != null && vehicleName != null && !vehicleName.trim().isEmpty()) {
-            tvVehicleName.setText("Alert Report — " + vehicleName);
-        }
-
-        SimpleDateFormat displayFmt = new SimpleDateFormat("d MMM yyyy", Locale.US);
-        if (tvRange != null && fromMillis > 0 && toMillis > 0) {
-            tvRange.setText(displayFmt.format(new java.util.Date(fromMillis))
-                    + " – " + displayFmt.format(new java.util.Date(toMillis)));
-        }
-
-        if (vehicleId == null || fromMillis <= 0 || toMillis <= fromMillis) {
-            showErrorBanner("Missing report parameters. Go back and try again.", null);
+        if (!range.valid()) {
+            progress.setVisibility(View.GONE);
+            banner.showError(R.string.st_report_missing, null);
             return;
         }
-
-        fetchReport();
+        load();
     }
 
-    private void initViews() {
-        View btnBack = findViewById(R.id.btnBackAlertReport);
-        if (btnBack != null) btnBack.setOnClickListener(v -> finish());
-
-        tvVehicleName = findViewById(R.id.tvAlertReportVehicleName);
-        tvRange = findViewById(R.id.tvAlertReportRange);
-        tvSummary = findViewById(R.id.tvAlertReportSummary);
-        errorBanner = findViewById(R.id.errorBanner);
-        tvErrorBannerMessage = findViewById(R.id.tvErrorBannerMessage);
-        tvErrorBannerRetry = findViewById(R.id.tvErrorBannerRetry);
-        progressBar = findViewById(R.id.progressAlertReport);
-        layoutEmptyState = findViewById(R.id.layoutEmptyState);
-        rvAlerts = findViewById(R.id.rvAlertReport);
-
-        if (tvErrorBannerRetry != null) tvErrorBannerRetry.setOnClickListener(v -> fetchReport());
-
-        rvAlerts.setLayoutManager(new LinearLayoutManager(this));
-        // No-op click listener -- see class doc: a report doesn't mutate
-        // read/unread state.
-        adapter = new AlertAdapter(new ArrayList<>(), alert -> { });
-        rvAlerts.setAdapter(adapter);
-    }
-
-    private void fetchReport() {
-        hideErrorBanner();
-        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
-        if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
-
-        String fromIso = toIsoUtc(fromMillis);
-        String toIso = toIsoUtc(toMillis);
-
-        mainApiService.getAlertReport(vehicleId, fromIso, toIso).enqueue(new Callback<ResponseBody>() {
+    private void load() {
+        progress.setVisibility(View.VISIBLE);
+        api.getAlertReport(range.vehicleId, range.fromIso(), range.toIso()).enqueue(new Callback<ResponseBody>() {
             @Override
             public void onResponse(@NonNull Call<ResponseBody> call, @NonNull Response<ResponseBody> response) {
-                if (progressBar != null) progressBar.setVisibility(View.GONE);
-                try (ResponseBody body = response.body()) {
-                    if (response.isSuccessful() && body != null) {
-                        AlertReportResponse report = extractObject(body.string());
-                        if (report != null) {
-                            hideErrorBanner();
-                            renderReport(report);
-                        } else {
-                            showErrorBanner("Couldn't load this report.", AlertReportActivity.this::fetchReport);
-                        }
-                    } else {
-                        Log.w("AlertReport", "fetchReport failed, code " + response.code());
-                        showErrorBanner("Couldn't load this report (code " + response.code() + ")", AlertReportActivity.this::fetchReport);
-                    }
-                } catch (Exception e) {
-                    Log.e("AlertReport", "fetchReport parse error", e);
-                    showErrorBanner("Something went wrong loading this report.", AlertReportActivity.this::fetchReport);
+                if (isFinishing() || isDestroyed()) {
+                    ApiErrors.close(response);
+                    return;
                 }
+                progress.setVisibility(View.GONE);
+                if (response.isSuccessful()) {
+                    AlertReportResponse report = null;
+                    try (ResponseBody body = response.body()) {
+                        if (body != null) report = ApiJson.object(body.string(), AlertReportResponse.class);
+                    } catch (Exception ignored) {
+                        report = null;
+                    }
+                    if (report == null) {
+                        banner.showError(R.string.st_report_load_failed, () -> load());
+                        return;
+                    }
+                    render(report);
+                    return;
+                }
+                if (response.code() == 401) {
+                    ApiErrors.close(response);
+                    banner.showError(R.string.st_error_session_expired, null);
+                    return;
+                }
+                banner.showError(ApiErrors.read(response, getString(R.string.st_report_load_failed)).message, () -> load());
             }
 
             @Override
             public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable t) {
-                if (progressBar != null) progressBar.setVisibility(View.GONE);
-                Log.e("AlertReport", "fetchReport network error", t);
-                showErrorBanner("Network error — check your connection.", AlertReportActivity.this::fetchReport);
+                if (isFinishing() || isDestroyed()) return;
+                progress.setVisibility(View.GONE);
+                banner.showError(R.string.st_error_network, () -> load());
             }
         });
     }
 
-    private void renderReport(AlertReportResponse report) {
-        List<AlertResponse> alerts = report.getAlerts();
-        if (alerts == null || alerts.isEmpty()) {
-            if (rvAlerts != null) rvAlerts.setVisibility(View.GONE);
-            if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.VISIBLE);
-            if (tvSummary != null) tvSummary.setText("0 alerts in this period.");
+    private void render(AlertReportResponse report) {
+        List<AlertResponse> alerts = report.getAlerts() != null ? report.getAlerts() : new ArrayList<>();
+        int total = Math.max(report.getTotalCount(), alerts.size());
+        if (total == 0) {
+            summary.setVisibility(View.GONE);
+            list.setVisibility(View.GONE);
+            note.setVisibility(View.GONE);
+            empty.show(getString(R.string.st_alert_report_empty_title), getString(R.string.st_alert_report_empty_body), null, null);
             return;
         }
+        empty.hide();
+        summary.setVisibility(View.VISIBLE);
+        list.setVisibility(View.VISIBLE);
+        note.setVisibility(View.VISIBLE);
 
-        if (rvAlerts != null) rvAlerts.setVisibility(View.VISIBLE);
-        if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
+        tvTotal.setText(Figures.count(total));
+        tvTotalLabel.setText(getResources().getQuantityString(R.plurals.st_alert_report_total, total));
+
+        // Per kind, highest first. Unknown kinds fold into "Other".
+        Map<AlertAdapter.Kind, Integer> byKind = new EnumMap<>(AlertAdapter.Kind.class);
+        if (report.getCountsByType() != null) {
+            for (Map.Entry<String, Integer> e : report.getCountsByType().entrySet()) {
+                if (e.getValue() == null || e.getValue() <= 0) continue;
+                AlertAdapter.Kind k = AlertAdapter.Kind.of(e.getKey());
+                Integer was = byKind.get(k);
+                byKind.put(k, (was == null ? 0 : was) + e.getValue());
+            }
+        }
+        List<Map.Entry<AlertAdapter.Kind, Integer>> sorted = new ArrayList<>(byKind.entrySet());
+        sorted.sort((a, b) -> Integer.compare(b.getValue(), a.getValue()));
+        counts.removeAllViews();
+        StringBuilder spoken = new StringBuilder(tvTotal.getText() + " " + tvTotalLabel.getText());
+        LayoutInflater inflater = LayoutInflater.from(this);
+        for (Map.Entry<AlertAdapter.Kind, Integer> e : sorted) {
+            TextView chip = (TextView) inflater.inflate(R.layout.item_st_count_pill, counts, false);
+            String label = getString(e.getKey().titleRes());
+            Pill.apply(chip, label + "  " + Figures.count(e.getValue()), e.getKey().pillTone());
+            counts.addView(chip);
+            spoken.append(". ").append(getString(R.string.st_alert_report_count, label, e.getValue()));
+        }
+        summary.setContentDescription(spoken);
+
         adapter.updateAlerts(this, alerts);
-
-        if (tvSummary != null) tvSummary.setText(buildSummaryLine(report));
-    }
-
-    // "3 total — Overspeed: 2, Low Battery: 1" -- a compact, honest
-    // count summary rather than a chart, matching how tvOverspeedSummary
-    // already does this for VehicleStats elsewhere in the app.
-    private String buildSummaryLine(AlertReportResponse report) {
-        Map<String, Integer> counts = report.getCountsByType();
-        StringBuilder sb = new StringBuilder();
-        sb.append(report.getTotalCount()).append(report.getTotalCount() == 1 ? " alert" : " alerts").append(" total");
-
-        if (counts != null && !counts.isEmpty()) {
-            // LinkedHashMap preserves the server's own insertion order, but
-            // Gson deserializes a JSON object into a plain HashMap by
-            // default -- sort by descending count instead so the breakdown
-            // reads highest-first regardless of map implementation.
-            Map<String, Integer> sorted = new LinkedHashMap<>();
-            counts.entrySet().stream()
-                    .sorted((a, b) -> b.getValue() - a.getValue())
-                    .forEach(e -> sorted.put(e.getKey(), e.getValue()));
-
-            sb.append(" — ");
-            boolean first = true;
-            for (Map.Entry<String, Integer> entry : sorted.entrySet()) {
-                if (!first) sb.append(", ");
-                sb.append(formatAlertType(entry.getKey())).append(": ").append(entry.getValue());
-                first = false;
-            }
-        }
-        return sb.toString();
-    }
-
-    private String formatAlertType(String rawType) {
-        if (rawType == null) return "Alert";
-        StringBuilder sb = new StringBuilder();
-        for (int i = 0; i < rawType.length(); i++) {
-            char c = rawType.charAt(i);
-            if (i > 0 && Character.isUpperCase(c)) sb.append(' ');
-            sb.append(c);
-        }
-        return sb.toString();
-    }
-
-    private String toIsoUtc(long epochMillis) {
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return sdf.format(new java.util.Date(epochMillis));
-    }
-
-    private void showErrorBanner(String message, Runnable retryAction) {
-        if (errorBanner == null) return;
-        if (tvErrorBannerMessage != null) tvErrorBannerMessage.setText(message);
-        if (tvErrorBannerRetry != null) {
-            tvErrorBannerRetry.setOnClickListener(retryAction != null ? v -> { hideErrorBanner(); retryAction.run(); } : null);
-        }
-        errorBanner.setVisibility(View.VISIBLE);
-    }
-
-    private void hideErrorBanner() {
-        if (errorBanner != null) errorBanner.setVisibility(View.GONE);
-    }
-
-    private AlertReportResponse extractObject(String json) {
-        if (json == null || json.trim().isEmpty()) return null;
-        try {
-            Gson gson = new Gson();
-            JsonObject root = gson.fromJson(json, JsonObject.class);
-            if (root != null && root.has("data") && root.get("data").isJsonObject()) {
-                return gson.fromJson(root.getAsJsonObject("data"), AlertReportResponse.class);
-            }
-            return null;
-        } catch (Exception e) {
-            Log.e("AlertReport", "extractObject error", e);
-            return null;
-        }
     }
 }

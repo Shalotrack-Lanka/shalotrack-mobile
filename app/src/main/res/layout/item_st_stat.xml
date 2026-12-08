@@ -1,0 +1,55 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- One figure: small icon and label, then the value (with a smaller unit). Filled by StatTile. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="0dp"
+    android:layout_height="wrap_content"
+    android:layout_weight="1"
+    android:background="@drawable/bg_st_stat"
+    android:focusable="true"
+    android:minHeight="72dp"
+    android:orientation="vertical"
+    android:padding="12dp">
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:importantForAccessibility="noHideDescendants"
+        android:orientation="horizontal">
+
+        <ImageView
+            android:id="@+id/imgStatIcon"
+            android:layout_width="16dp"
+            android:layout_height="16dp"
+            android:layout_marginEnd="6dp"
+            android:importantForAccessibility="no"
+            android:visibility="gone"
+            app:tint="@color/st_text_3"
+            tools:src="@drawable/ic_st_route"
+            tools:visibility="visible" />
+
+        <TextView
+            android:id="@+id/tvStatLabel"
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
+            android:textAppearance="@style/TextAppearance.ST.Caption"
+            tools:text="Distance" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/tvStatValue"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:ellipsize="end"
+        android:importantForAccessibility="no"
+        android:maxLines="1"
+        android:textAppearance="@style/TextAppearance.ST.NumberSmall"
+        android:textColor="@color/st_text_1"
+        tools:text="1,284 km" />
+</LinearLayout>

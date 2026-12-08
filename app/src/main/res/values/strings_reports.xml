@@ -1,0 +1,163 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Batch B: reports, statistics, compare, trip playback, frequent places, shared vehicle. -->
+<resources>
+
+    <!-- Figures -->
+    <string name="st_fig_km">%1$s km</string>
+    <string name="st_fig_kmh">km/h</string>
+    <string name="st_fig_km_unit">km</string>
+    <string name="st_fig_minutes">%1$d min</string>
+    <string name="st_fig_hours">%1$d h</string>
+    <string name="st_fig_hours_minutes">%1$d h %2$d m</string>
+
+    <!-- Report filter -->
+    <string name="st_report_title_distance">Distance report</string>
+    <string name="st_report_title_trips">Trip report</string>
+    <string name="st_report_title_alerts">Alert report</string>
+    <string name="st_report_title_stops">Stop report</string>
+    <string name="st_report_filter_body">Pick a vehicle and up to 90 days.</string>
+    <string name="st_report_period">Period</string>
+    <string name="st_report_last_7">Last 7 days</string>
+    <string name="st_report_last_30">Last 30 days</string>
+    <string name="st_report_last_90">Last 90 days</string>
+    <string name="st_report_custom">Custom</string>
+    <string name="st_report_from">From</string>
+    <string name="st_report_to">To</string>
+    <string name="st_report_pick_days">Choose the days</string>
+    <string name="st_report_show">Show report</string>
+    <string name="st_report_too_long">Reports cover up to %1$d days. Pick a shorter range.</string>
+    <string name="st_report_order">The end date must be on or after the start date.</string>
+    <string name="st_report_no_vehicles">Add a vehicle first, then come back for its reports.</string>
+    <string name="st_report_range">%1$s to %2$s</string>
+    <string name="st_report_missing">This report is missing its vehicle or dates. Go back and try again.</string>
+    <string name="st_report_load_failed">Couldn\'t load this report.</string>
+
+    <!-- Distance report -->
+    <string name="st_km_distance">Distance</string>
+    <string name="st_km_engine_on">Engine on</string>
+    <string name="st_km_trips">Trips</string>
+    <string name="st_km_stops">Stops</string>
+    <string name="st_km_top_speed">Top speed</string>
+    <string name="st_km_by_day">Day by day</string>
+    <string name="st_km_empty_title">No trips in this period</string>
+    <string name="st_km_empty_body">The vehicle didn\'t move between these dates.</string>
+    <plurals name="st_km_overspeed">
+        <item quantity="one">%1$d over-speed alert in this period. Average speed %2$s km/h.</item>
+        <item quantity="other">%1$d over-speed alerts in this period. Average speed %2$s km/h.</item>
+    </plurals>
+    <string name="st_km_no_overspeed">No over-speed alerts in this period. Average speed %1$s km/h.</string>
+    <plurals name="st_km_day_trips">
+        <item quantity="one">%1$d trip</item>
+        <item quantity="other">%1$d trips</item>
+    </plurals>
+    <string name="st_km_day_no_trips">No trips</string>
+    <string name="st_km_day_detail">%1$s · engine on %2$s</string>
+
+    <!-- Alert report -->
+    <plurals name="st_alert_report_total">
+        <item quantity="one">alert in this period</item>
+        <item quantity="other">alerts in this period</item>
+    </plurals>
+    <string name="st_alert_report_note">A report is a snapshot: opening it doesn\'t mark alerts as read.</string>
+    <string name="st_alert_report_empty_title">No alerts in this period</string>
+    <string name="st_alert_report_empty_body">Nothing was reported for this vehicle between these dates.</string>
+    <string name="st_alert_report_count">%1$s, %2$d</string>
+
+    <!-- Stop report -->
+    <string name="st_stop_count">Stops</string>
+    <string name="st_stop_total">Stopped</string>
+    <string name="st_stop_longest">Longest</string>
+    <string name="st_stop_now">Parked now</string>
+    <string name="st_stop_span">%1$s to %2$s</string>
+    <string name="st_stop_span_now">%1$s to now</string>
+    <string name="st_stop_open_hint">Tap a stop to open it in your maps app.</string>
+    <string name="st_stop_empty_title">No stops in this period</string>
+    <string name="st_stop_empty_body">The vehicle didn\'t stop between these dates.</string>
+
+    <!-- Statistics -->
+    <string name="st_stats_title">Statistics</string>
+    <string name="st_stats_today">Today</string>
+    <string name="st_stats_week">Week</string>
+    <string name="st_stats_month">Month</string>
+    <string name="st_stats_all">All time</string>
+    <string name="st_stats_distance">Distance</string>
+    <string name="st_stats_trips">Trips</string>
+    <string name="st_stats_stops">Stops</string>
+    <string name="st_stats_engine_on">Engine on</string>
+    <string name="st_stats_avg_speed">Avg speed</string>
+    <string name="st_stats_top_speed">Top speed</string>
+    <string name="st_stats_chart_title">%1$s per day</string>
+    <string name="st_stats_hint">Tap a tile to chart it, or a bar to see its value. Days are Sri Lanka time.</string>
+    <plurals name="st_stats_hint_overspeed">
+        <item quantity="one">%1$d over-speed alert in this period. Tap a tile to chart it. Days are Sri Lanka time.</item>
+        <item quantity="other">%1$d over-speed alerts in this period. Tap a tile to chart it. Days are Sri Lanka time.</item>
+    </plurals>
+    <string name="st_stats_empty_title">No trips in this period</string>
+    <string name="st_stats_empty_body">Try a longer period.</string>
+    <string name="st_stats_load_failed">Couldn\'t load the statistics.</string>
+    <string name="st_stats_no_vehicle">No vehicle was chosen. Go back and try again.</string>
+
+    <!-- Compare -->
+    <string name="cmp_note">Highlighted: the highest value in each row. Up to 3 vehicles.</string>
+    <string name="cmp_this_week">This week</string>
+    <string name="cmp_this_month">This month</string>
+    <string name="cmp_cell">%1$s: %2$s</string>
+    <string name="cmp_highest">highest</string>
+
+    <!-- Trip playback -->
+    <string name="st_trip_title">Trip</string>
+    <string name="st_trip_line">%1$s · %2$s to %3$s</string>
+    <string name="st_trip_play">Play the trip</string>
+    <string name="st_trip_pause">Pause</string>
+    <string name="st_trip_speed">Playback speed %1$d times</string>
+    <string name="st_trip_speed_label">%1$d×</string>
+    <string name="st_trip_position">Position in the trip</string>
+    <string name="st_trip_recenter">Show the vehicle</string>
+    <string name="st_trip_at">%1$s km/h at %2$s</string>
+    <string name="st_trip_start">Started at %1$s, %2$s</string>
+    <string name="st_trip_end">Ended at %1$s, %2$s</string>
+    <string name="st_trip_finding">Finding the address…</string>
+    <string name="st_trip_distance">Distance</string>
+    <string name="st_trip_time">Time</string>
+    <string name="st_trip_stops">Stops</string>
+    <string name="st_trip_avg">Avg speed</string>
+    <string name="st_trip_top">Top speed</string>
+    <string name="st_trip_idle">Idle</string>
+    <string name="st_trip_missing">This trip is missing its vehicle or times. Go back and try again.</string>
+    <string name="st_trip_no_points">No positions were recorded for this trip.</string>
+    <string name="st_trip_load_failed">Couldn\'t load this trip.</string>
+    <string name="st_trip_start_marker">Start</string>
+    <string name="st_trip_end_marker">End</string>
+    <!-- Frequent places -->
+    <string name="freq_hint">Where this vehicle ends its trips most often, from its own tracker. Tap a place to open it in your maps app.</string>
+    <string name="freq_name_it">Name it</string>
+    <string name="freq_name_it_a11y">Name %1$s as a place</string>
+    <string name="freq_meta_stay">%1$d visits · about %2$s each · %3$s</string>
+    <string name="freq_meta_plain">%1$d visits · %2$s</string>
+    <string name="freq_about_min">%1$d min</string>
+    <string name="freq_about_h">%1$d h</string>
+    <string name="freq_empty_title">No frequent places yet</string>
+    <string name="freq_day_today">today</string>
+    <string name="freq_day_yesterday">yesterday</string>
+    <string name="st_place_name_it_title">Name this place</string>
+    <string name="st_place_name_it_body">Saves this spot as one of your places, so it shows by name here and in trips.</string>
+    <string name="st_place_name_it_at">At %1$s</string>
+
+    <!-- Shared vehicle map -->
+    <string name="shm_view_only">View only</string>
+    <string name="shm_line">%1$s · shared by %2$s</string>
+    <string name="shm_line_owner">Shared by %1$s</string>
+    <string name="shm_note">Live position from the vehicle\'s tracker. %1$s can stop sharing at any time.</string>
+    <string name="shm_note_no_owner">Live position from the vehicle\'s tracker. The owner can stop sharing at any time.</string>
+    <string name="shm_waiting">Getting the vehicle\'s position…</string>
+    <string name="shm_no_location">This vehicle hasn\'t reported a position yet.</string>
+    <string name="shm_moving_speed">Moving · %1$s km/h</string>
+    <string name="shm_updated">updated %1$s</string>
+    <string name="shm_status_ended">Ended</string>
+    <string name="shm_access_ended">The owner stopped sharing this vehicle, so it can\'t be shown any more.</string>
+    <string name="shm_missing">This shared vehicle couldn\'t be opened. Go back and try again.</string>
+    <string name="shm_load_failed">Couldn\'t get where this vehicle is. Trying again shortly.</string>
+    <string name="shm_renewal">This vehicle\'s subscription has ended, so it can\'t be shown.</string>
+    <string name="shm_offline">No connection. The position will update when you\'re back online.</string>
+    <string name="shm_recenter">Follow the vehicle</string>
+</resources>

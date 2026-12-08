@@ -62,6 +62,18 @@ public class FrequentPlacesTest {
         assertEquals(15, FrequentPlaces.build(Arrays.asList(vs), null).size());
     }
 
+    @Test public void averageStayUsesOnlyKnownStays() {
+        List<FrequentPlaces.Place> out = FrequentPlaces.build(Arrays.asList(
+                new FrequentPlaces.Visit(6.9, 79.8, "a", 20, 600),
+                new FrequentPlaces.Visit(6.9, 79.8, "b", 20, 720),
+                new FrequentPlaces.Visit(6.9, 79.8, "c", 20, -1)), null);   // latest trip: still there
+        assertEquals(3, out.get(0).visits);
+        assertEquals(660, out.get(0).averageStayMinutes());
+        List<FrequentPlaces.Place> unknown = FrequentPlaces.build(
+                Arrays.asList(v(6.9, 79.8, "a", 5), v(6.9, 79.8, "b", 5)), null);
+        assertEquals(-1, unknown.get(0).averageStayMinutes());
+    }
+
     @Test public void distanceIsAboutRight() {
         // Colombo Fort to Kandy is roughly 94 km in a straight line
         double d = FrequentPlaces.distanceMeters(6.9344, 79.8428, 7.2906, 80.6337);

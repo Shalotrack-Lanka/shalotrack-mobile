@@ -1,9 +1,8 @@
 package com.example.letstracklanka.ui.main.reports;
 
 import android.os.Bundle;
-import android.util.Log;
 import android.view.View;
-import android.widget.TextView;
+import android.view.ViewGroup;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
@@ -15,14 +14,18 @@ import com.example.letstracklanka.data.model.StopSummary;
 import com.example.letstracklanka.data.model.TripsReportResponse;
 import com.example.letstracklanka.data.remote.ApiClient;
 import com.example.letstracklanka.data.remote.ShaloTrackApi;
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
+import com.example.letstracklanka.ui.common.EdgeToEdge;
+import com.example.letstracklanka.ui.common.EmptyState;
+import com.example.letstracklanka.ui.common.Figures;
+import com.example.letstracklanka.ui.common.InlineBanner;
+import com.example.letstracklanka.ui.common.MapLinks;
+import com.example.letstracklanka.ui.common.StatTile;
+import com.example.letstracklanka.ui.common.TopBar;
+import com.example.letstracklanka.utils.ApiErrors;
+import com.example.letstracklanka.utils.ApiJson;
 
-import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Locale;
-import java.util.TimeZone;
 
 import okhttp3.ResponseBody;
 import retrofit2.Call;
@@ -30,170 +33,132 @@ import retrofit2.Callback;
 import retrofit2.Response;
 
 /**
- * Stop Alert Report -- report generation feature. Deliberately reuses the
- * EXISTING GET api/GpsTracking/trips endpoint (ShaloTrackApi.getTripsSummary)
- * rather than adding a new backend endpoint: that response has always
- * included a "stops" array alongside "trips" (used server-side by
- * VehicleStatsService.BuildDailyBreakdown already), it was just never
- * deserialized on the Android side until TripsReportResponse.getStops()
- * was added for this feature. No new backend surface, no new cost.
+ * Stop report: every stop in the chosen days, grouped by day, with the number of stops, the total time
+ * stopped and the longest stop on top. Uses the stops the trips endpoint already returns
+ * (GET api/GpsTracking/trips); no extra server call. Tapping a stop opens it in the phone's maps app.
+ * No Toast or dialog.
  */
 public class StopReportActivity extends AppCompatActivity {
 
-    public static final String EXTRA_VEHICLE_ID = "extra_vehicle_id";
-    public static final String EXTRA_VEHICLE_NAME = "extra_vehicle_name";
-    public static final String EXTRA_FROM_MILLIS = "extra_from_millis";
-    public static final String EXTRA_TO_MILLIS = "extra_to_millis";
+    public static final String EXTRA_VEHICLE_ID = ReportRange.EXTRA_VEHICLE_ID;
+    public static final String EXTRA_VEHICLE_NAME = ReportRange.EXTRA_VEHICLE_NAME;
+    public static final String EXTRA_FROM_MILLIS = ReportRange.EXTRA_FROM_MILLIS;
+    public static final String EXTRA_TO_MILLIS = ReportRange.EXTRA_TO_MILLIS;
 
     private ShaloTrackApi trackingApi;
-    private String vehicleId;
-    private long fromMillis;
-    private long toMillis;
+    private ReportRange range;
 
-    private TextView tvVehicleName, tvRange, tvSummary;
-    private TextView tvErrorBannerMessage, tvErrorBannerRetry;
-    private View errorBanner, progressBar, layoutEmptyState;
-    private RecyclerView rvStops;
+    private InlineBanner banner;
+    private EmptyState empty;
+    private View progress, hint;
+    private ViewGroup summary;
+    private StatTile count, total, longest;
+    private RecyclerView list;
     private StopReportAdapter adapter;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
         setContentView(R.layout.activity_stop_report);
+        range = ReportRange.from(getIntent());
+        TopBar.bind(this, getString(R.string.st_report_title_stops), range.plate, range.label(this));
+        EdgeToEdge.padBottom(findViewById(R.id.stopReportContent));
 
         trackingApi = ApiClient.getClient().create(ShaloTrackApi.class);
+        banner = InlineBanner.in(this);
+        empty = new EmptyState(findViewById(R.id.emptyState));
+        progress = findViewById(R.id.stopReportProgress);
+        hint = findViewById(R.id.tvStopReportHint);
+        summary = findViewById(R.id.stopSummary);
+        list = findViewById(R.id.rvStopReport);
 
-        vehicleId = getIntent().getStringExtra(EXTRA_VEHICLE_ID);
-        String vehicleName = getIntent().getStringExtra(EXTRA_VEHICLE_NAME);
-        fromMillis = getIntent().getLongExtra(EXTRA_FROM_MILLIS, -1);
-        toMillis = getIntent().getLongExtra(EXTRA_TO_MILLIS, -1);
+        StatTile[] tiles = StatTile.row(summary, 3, 8, 0);
+        count = tiles[0].label(getString(R.string.st_stop_count), R.drawable.ic_st_stop);
+        total = tiles[1].label(getString(R.string.st_stop_total), R.drawable.ic_st_clock);
+        longest = tiles[2].label(getString(R.string.st_stop_longest), R.drawable.ic_st_flag);
 
-        initViews();
+        list.setLayoutManager(new LinearLayoutManager(this));
+        adapter = new StopReportAdapter((stop, address) -> {
+            if (!MapLinks.open(this, stop.getLatitude(), stop.getLongitude(), address)) {
+                banner.showError(R.string.freq_no_maps, null);
+            }
+        });
+        list.setAdapter(adapter);
 
-        if (tvVehicleName != null && vehicleName != null && !vehicleName.trim().isEmpty()) {
-            tvVehicleName.setText("Stop Alert Report — " + vehicleName);
-        }
-
-        SimpleDateFormat displayFmt = new SimpleDateFormat("d MMM yyyy", Locale.US);
-        if (tvRange != null && fromMillis > 0 && toMillis > 0) {
-            tvRange.setText(displayFmt.format(new java.util.Date(fromMillis))
-                    + " – " + displayFmt.format(new java.util.Date(toMillis)));
-        }
-
-        if (vehicleId == null || fromMillis <= 0 || toMillis <= fromMillis) {
-            showErrorBanner("Missing report parameters. Go back and try again.", null);
+        if (!range.valid()) {
+            progress.setVisibility(View.GONE);
+            banner.showError(R.string.st_report_missing, null);
             return;
         }
-
-        fetchReport();
+        load();
     }
 
-    private void initViews() {
-        View btnBack = findViewById(R.id.btnBackStopReport);
-        if (btnBack != null) btnBack.setOnClickListener(v -> finish());
-
-        tvVehicleName = findViewById(R.id.tvStopReportVehicleName);
-        tvRange = findViewById(R.id.tvStopReportRange);
-        tvSummary = findViewById(R.id.tvStopReportSummary);
-        errorBanner = findViewById(R.id.errorBanner);
-        tvErrorBannerMessage = findViewById(R.id.tvErrorBannerMessage);
-        tvErrorBannerRetry = findViewById(R.id.tvErrorBannerRetry);
-        progressBar = findViewById(R.id.progressStopReport);
-        layoutEmptyState = findViewById(R.id.layoutEmptyState);
-        rvStops = findViewById(R.id.rvStopReport);
-
-        if (tvErrorBannerRetry != null) tvErrorBannerRetry.setOnClickListener(v -> fetchReport());
-
-        rvStops.setLayoutManager(new LinearLayoutManager(this));
-        adapter = new StopReportAdapter(new ArrayList<>());
-        rvStops.setAdapter(adapter);
-    }
-
-    private void fetchReport() {
-        hideErrorBanner();
-        if (progressBar != null) progressBar.setVisibility(View.VISIBLE);
-        if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
-
-        String fromIso = toIsoUtc(fromMillis);
-        String toIso = toIsoUtc(toMillis);
-
-        trackingApi.getTripsSummary(vehicleId, fromIso, toIso).enqueue(new Callback<ResponseBody>() {
+    private void load() {
+        progress.setVisibility(View.VISIBLE);
+        trackingApi.getTripsSummary(range.vehicleId, range.fromIso(), range.toIso()).enqueue(new Callback<ResponseBody>() {
             @Override
             public void onResponse(@NonNull Call<ResponseBody> call, @NonNull Response<ResponseBody> response) {
-                if (progressBar != null) progressBar.setVisibility(View.GONE);
-                try (ResponseBody body = response.body()) {
-                    if (response.isSuccessful() && body != null) {
-                        TripsReportResponse report = extractObject(body.string());
-                        List<StopSummary> stops = report != null ? report.getStops() : null;
-                        renderReport(stops);
-                    } else {
-                        Log.w("StopReport", "fetchReport failed, code " + response.code());
-                        showErrorBanner("Couldn't load this report (code " + response.code() + ")", StopReportActivity.this::fetchReport);
-                    }
-                } catch (Exception e) {
-                    Log.e("StopReport", "fetchReport parse error", e);
-                    showErrorBanner("Something went wrong loading this report.", StopReportActivity.this::fetchReport);
+                if (isFinishing() || isDestroyed()) {
+                    ApiErrors.close(response);
+                    return;
                 }
+                progress.setVisibility(View.GONE);
+                if (response.isSuccessful()) {
+                    TripsReportResponse report = null;
+                    try (ResponseBody body = response.body()) {
+                        if (body != null) report = ApiJson.object(body.string(), TripsReportResponse.class);
+                    } catch (Exception ignored) {
+                        report = null;
+                    }
+                    if (report == null) {
+                        banner.showError(R.string.st_report_load_failed, () -> load());
+                        return;
+                    }
+                    render(report.getStops());
+                    return;
+                }
+                if (response.code() == 401) {
+                    ApiErrors.close(response);
+                    banner.showError(R.string.st_error_session_expired, null);
+                    return;
+                }
+                banner.showError(ApiErrors.read(response, getString(R.string.st_report_load_failed)).message, () -> load());
             }
 
             @Override
             public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable t) {
-                if (progressBar != null) progressBar.setVisibility(View.GONE);
-                Log.e("StopReport", "fetchReport network error", t);
-                showErrorBanner("Network error — check your connection.", StopReportActivity.this::fetchReport);
+                if (isFinishing() || isDestroyed()) return;
+                progress.setVisibility(View.GONE);
+                banner.showError(R.string.st_error_network, () -> load());
             }
         });
     }
 
-    private void renderReport(List<StopSummary> stops) {
-        if (stops == null || stops.isEmpty()) {
-            if (rvStops != null) rvStops.setVisibility(View.GONE);
-            if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.VISIBLE);
-            if (tvSummary != null) tvSummary.setText("0 stops in this period.");
+    private void render(List<StopSummary> stops) {
+        List<StopSummary> clean = new ArrayList<>();
+        if (stops != null) for (StopSummary s : stops) if (s != null) clean.add(s);
+        if (clean.isEmpty()) {
+            summary.setVisibility(View.GONE);
+            list.setVisibility(View.GONE);
+            hint.setVisibility(View.GONE);
+            empty.show(getString(R.string.st_stop_empty_title), getString(R.string.st_stop_empty_body), null, null);
             return;
         }
-
-        if (rvStops != null) rvStops.setVisibility(View.VISIBLE);
-        if (layoutEmptyState != null) layoutEmptyState.setVisibility(View.GONE);
-        adapter.updateStops(stops);
-
-        long ongoing = stops.stream().filter(StopSummary::isInProgress).count();
-        String summary = stops.size() + (stops.size() == 1 ? " stop total" : " stops total");
-        if (ongoing > 0) summary += " — " + ongoing + " ongoing";
-        if (tvSummary != null) tvSummary.setText(summary);
-    }
-
-    private String toIsoUtc(long epochMillis) {
-        SimpleDateFormat sdf = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-        sdf.setTimeZone(TimeZone.getTimeZone("UTC"));
-        return sdf.format(new java.util.Date(epochMillis));
-    }
-
-    private void showErrorBanner(String message, Runnable retryAction) {
-        if (errorBanner == null) return;
-        if (tvErrorBannerMessage != null) tvErrorBannerMessage.setText(message);
-        if (tvErrorBannerRetry != null) {
-            tvErrorBannerRetry.setOnClickListener(retryAction != null ? v -> { hideErrorBanner(); retryAction.run(); } : null);
+        empty.hide();
+        double sum = 0;
+        double max = 0;
+        for (StopSummary s : clean) {
+            double m = Math.max(0, s.getDurationMinutes());
+            sum += m;
+            max = Math.max(max, m);
         }
-        errorBanner.setVisibility(View.VISIBLE);
-    }
-
-    private void hideErrorBanner() {
-        if (errorBanner != null) errorBanner.setVisibility(View.GONE);
-    }
-
-    private TripsReportResponse extractObject(String json) {
-        if (json == null || json.trim().isEmpty()) return null;
-        try {
-            Gson gson = new Gson();
-            JsonObject root = gson.fromJson(json, JsonObject.class);
-            if (root != null && root.has("data") && root.get("data").isJsonObject()) {
-                return gson.fromJson(root.getAsJsonObject("data"), TripsReportResponse.class);
-            }
-            return null;
-        } catch (Exception e) {
-            Log.e("StopReport", "extractObject error", e);
-            return null;
-        }
+        count.value(Figures.count(clean.size()), null);
+        total.value(Figures.hoursMinutes(this, sum), null);
+        longest.value(Figures.hoursMinutes(this, max), null);
+        summary.setVisibility(View.VISIBLE);
+        list.setVisibility(View.VISIBLE);
+        hint.setVisibility(View.VISIBLE);
+        adapter.updateStops(this, clean);
     }
 }

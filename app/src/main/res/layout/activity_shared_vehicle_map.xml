@@ -1,91 +1,190 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- A vehicle someone shared with you: the full map with the vehicle moving live, a floating card with the
+     plate, who shared it and "View only", and a bottom card with its status, address and when it last reported.
+     Nothing here can change the vehicle. Errors (access ended, no position yet) show in the bottom card. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:orientation="vertical">
+    android:background="@color/st_canvas">
 
+    <androidx.fragment.app.FragmentContainerView
+        android:id="@+id/mapShared"
+        android:name="com.google.android.gms.maps.SupportMapFragment"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <!-- Not clickable, so touches between the cards reach the map. -->
     <LinearLayout
+        android:id="@+id/sharedOverlay"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical"
-        android:background="@color/brand_primary"
-        android:padding="16dp"
-        android:elevation="4dp">
-
-        <ImageView
-            android:id="@+id/btnBackSharedMap"
-            android:layout_width="24dp"
-            android:layout_height="24dp"
-            android:src="@android:drawable/ic_menu_revert"
-            app:tint="@color/text_on_dark"
-            android:contentDescription="Back" />
+        android:layout_height="match_parent"
+        android:orientation="vertical">
 
         <LinearLayout
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:layout_marginStart="16dp">
-            <TextView
-                android:id="@+id/tvSharedVehicleTitle"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Vehicle"
-                android:textSize="17sp"
-                android:textStyle="bold"
-                android:textColor="@color/text_on_dark" />
-            <TextView
-                android:id="@+id/tvSharedVehicleOwner"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text=" "
-                android:textSize="12sp"
-                android:textColor="@color/text_on_dark" />
-        </LinearLayout>
-    </LinearLayout>
-
-    <FrameLayout
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1">
-
-        <fragment
-            android:id="@+id/map"
-            android:name="com.google.android.gms.maps.SupportMapFragment"
+            android:id="@+id/sharedTopCard"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
-        <LinearLayout
-            android:id="@+id/statusBar"
-            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_gravity="top|center_horizontal"
-            android:layout_margin="16dp"
-            android:orientation="horizontal"
+            android:layout_marginStart="12dp"
+            android:layout_marginTop="12dp"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/bg_st_map_chip"
+            android:clickable="true"
+            android:elevation="3dp"
+            android:focusable="false"
             android:gravity="center_vertical"
-            android:background="@drawable/bg_app_gradient"
-            android:paddingStart="16dp"
-            android:paddingEnd="16dp"
-            android:paddingTop="10dp"
-            android:paddingBottom="10dp">
+            android:minHeight="56dp"
+            android:orientation="horizontal"
+            android:paddingStart="2dp"
+            android:paddingTop="6dp"
+            android:paddingEnd="12dp"
+            android:paddingBottom="6dp">
+
+            <ImageButton
+                android:id="@+id/btnSharedBack"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/st_action_back"
+                android:src="@drawable/ic_st_back"
+                app:tint="@color/st_navy" />
+
+            <LinearLayout
+                android:id="@+id/sharedHeading"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="2dp"
+                android:layout_weight="1"
+                android:accessibilityHeading="true"
+                android:focusable="true"
+                android:orientation="vertical">
+
+                <TextView
+                    android:id="@+id/tvSharedPlate"
+                    style="@style/Widget.ST.Plate.Small"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:importantForAccessibility="no"
+                    android:visibility="gone"
+                    tools:text="CAB-7781"
+                    tools:visibility="visible" />
+
+                <TextView
+                    android:id="@+id/tvSharedLine"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="3dp"
+                    android:ellipsize="end"
+                    android:importantForAccessibility="no"
+                    android:maxLines="2"
+                    android:textAppearance="@style/TextAppearance.ST.Caption"
+                    tools:text="Toyota Prius · shared by Nimal Perera" />
+            </LinearLayout>
+
             <TextView
-                android:id="@+id/tvSharedVehicleStatus"
+                android:id="@+id/tvViewOnly"
+                style="@style/Widget.ST.StatusPill"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Loading..."
-                android:textSize="13sp"
-                android:textStyle="bold"
-                android:textColor="@color/text_primary" />
+                android:layout_marginStart="8dp"
+                android:text="@string/shm_view_only" />
         </LinearLayout>
 
-        <ProgressBar
-            android:id="@+id/progressSharedMap"
-            android:layout_width="wrap_content"
+        <Space
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1" />
+
+        <ImageButton
+            android:id="@+id/btnSharedRecenter"
+            android:layout_width="44dp"
+            android:layout_height="44dp"
+            android:layout_gravity="end"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="12dp"
+            android:background="@drawable/bg_st_map_chip"
+            android:contentDescription="@string/shm_recenter"
+            android:elevation="2dp"
+            android:src="@drawable/ic_st_target"
+            android:visibility="gone"
+            app:tint="@color/st_navy"
+            tools:visibility="visible" />
+
+        <LinearLayout
+            android:id="@+id/sharedBottomCard"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center" />
+            android:layout_marginStart="12dp"
+            android:layout_marginEnd="12dp"
+            android:layout_marginBottom="16dp"
+            android:background="@drawable/bg_st_card"
+            android:clickable="true"
+            android:elevation="4dp"
+            android:focusable="false"
+            android:orientation="vertical"
+            android:padding="16dp">
 
-    </FrameLayout>
+            <include
+                layout="@layout/include_inline_banner"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp" />
 
-</LinearLayout>
+            <LinearLayout
+                android:id="@+id/sharedStatusRow"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/tvSharedStatus"
+                    style="@style/Widget.ST.StatusPill"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:visibility="gone"
+                    tools:text="Moving · 42 km/h"
+                    tools:visibility="visible" />
+
+                <ProgressBar
+                    android:id="@+id/progressShared"
+                    android:layout_width="20dp"
+                    android:layout_height="20dp"
+                    android:indeterminateTint="@color/st_navy" />
+
+                <Space
+                    android:layout_width="0dp"
+                    android:layout_height="1dp"
+                    android:layout_weight="1" />
+
+                <TextView
+                    android:id="@+id/tvSharedUpdated"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:accessibilityLiveRegion="polite"
+                    android:textAppearance="@style/TextAppearance.ST.Caption"
+                    tools:text="updated 3 s ago" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvSharedAddress"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:ellipsize="end"
+                android:maxLines="2"
+                android:text="@string/shm_waiting"
+                android:textAppearance="@style/TextAppearance.ST.BodyStrong"
+                tools:text="Kandy Rd, Kadawatha" />
+
+            <TextView
+                android:id="@+id/tvSharedNote"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:textAppearance="@style/TextAppearance.ST.Caption"
+                tools:text="Live position from the vehicle's tracker. Nimal can stop sharing at any time." />
+        </LinearLayout>
+    </LinearLayout>
+</FrameLayout>
