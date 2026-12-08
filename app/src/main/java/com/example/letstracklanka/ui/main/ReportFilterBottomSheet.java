@@ -1,372 +1,225 @@
 package com.example.letstracklanka.ui.main;
 
-import android.app.DatePickerDialog;
+import android.annotation.SuppressLint;
 import android.content.Intent;
-import android.util.Log;
 import android.view.View;
-import android.widget.ArrayAdapter;
-import android.widget.ImageView;
-import android.widget.Spinner;
 import android.widget.TextView;
-import android.widget.Toast;
 
+import androidx.annotation.NonNull;
+import androidx.annotation.StringRes;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.core.util.Pair;
 
 import com.example.letstracklanka.R;
-import com.example.letstracklanka.data.model.CustomerResponse;
 import com.example.letstracklanka.data.model.DashboardVehicle;
-import com.example.letstracklanka.data.remote.ApiClient;
-import com.example.letstracklanka.data.remote.ApiService;
+import com.example.letstracklanka.ui.common.InlineBanner;
+import com.example.letstracklanka.ui.common.VehicleField;
 import com.example.letstracklanka.ui.history.TripHistoryActivity;
 import com.example.letstracklanka.ui.main.reports.AlertReportActivity;
 import com.example.letstracklanka.ui.main.reports.KmReportActivity;
 import com.example.letstracklanka.ui.main.reports.StopReportActivity;
+import com.google.android.material.bottomsheet.BottomSheetBehavior;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
-import com.google.firebase.auth.FirebaseAuth;
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import com.google.gson.reflect.TypeToken;
+import com.google.android.material.datepicker.CalendarConstraints;
+import com.google.android.material.datepicker.DateValidatorPointBackward;
+import com.google.android.material.datepicker.MaterialDatePicker;
 
-import java.lang.reflect.Type;
-import java.util.ArrayList;
-import java.util.Calendar;
-import java.util.List;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.temporal.ChronoUnit;
 import java.util.Locale;
 
-import okhttp3.ResponseBody;
-import retrofit2.Call;
-import retrofit2.Callback;
-import retrofit2.Response;
-
 /**
- * Report generation feature -- the single reusable "pick a vehicle + date
- * range, then go" filter step launched by the four report rows on the More
- * tab (Distance/Trips/Alerts/Stops). Fuel and temperature reports are not
- * offered: no tracker in this system reports fuel or temperature.
- *
- * Deliberately reuses bottom_sheet_report_filter.xml, which existed
- * already but was never inflated by anything (dead layout) -- see that
- * file's own header comment for the two real bugs found while bringing it
- * to life.
- *
- * Each report type is handed off to whichever existing screen already
- * knows how to show that data, rather than building four parallel result
- * screens from scratch:
- *   - Trip Report  -> TripHistoryActivity (already built, day-grouped list)
- *   - KM Report    -> KmReportActivity (period totals + a full day-by-day
- *                     breakdown -- not ValueActivity, which only shows one
- *                     chart metric at a time with no itemized daily detail)
- *   - Alert Report -> new AlertReportActivity (nothing existing shows a
- *                     date-ranged, per-type alert summary -- the drawer's
- *                     Alerts tab is a live, unranged notification feed)
- *   - Stop Alert   -> new StopReportActivity (same reasoning as Alert Report)
+ * The one filter step for the four reports on More (Distance, Trips, Alerts, Stops): which vehicle
+ * (owned, shared or demo; the server checks access) and which days. Quick choices are the last 7, 30
+ * or 90 days; "Custom" opens a date-range picker that can't go past today. Reports cover at most 90 days,
+ * the same ceiling the API enforces, checked here so the customer gets the reason straight away.
+ * Days are the phone's local days (Sri Lanka time), from 00:00 on the first to 23:59:59 on the last.
+ * Errors stay in the sheet; no Toast or dialog.
  */
 public class ReportFilterBottomSheet {
 
     public enum ReportType {
-        KM("KM Report"),
-        TRIP("Trip Report"),
-        ALERT("Alert Report"),
-        STOP_ALERT("Stop Alert Report");
+        KM(R.string.st_report_title_distance),
+        TRIP(R.string.st_report_title_trips),
+        ALERT(R.string.st_report_title_alerts),
+        STOP_ALERT(R.string.st_report_title_stops);
 
-        final String title;
-        ReportType(String title) { this.title = title; }
+        @StringRes final int title;
+
+        ReportType(@StringRes int title) {
+            this.title = title;
+        }
     }
 
-    // Same 90-day ceiling every report endpoint on the API side enforces
-    // (GpsTrackingService/VehicleStatsService/AlertService) -- checked here
-    // too so the user gets an immediate, specific message instead of a
-    // generic "couldn't load" after a round trip that was always going to
-    // be rejected.
-    private static final int MAX_REPORT_RANGE_DAYS = 90;
+    /** Same ceiling as the API's report endpoints. */
+    static final int MAX_REPORT_DAYS = 90;
+    private static final int[] QUICK_DAYS = {7, 30, 90};
+    private static final DateTimeFormatter SHOWN = DateTimeFormatter.ofPattern("d MMM yyyy", Locale.getDefault());
+
+    private final AppCompatActivity activity;
+    private final ReportType type;
+    private final BottomSheetDialog sheet;
+    private final VehicleField vehicle;
+    private final InlineBanner banner;
+    private final TextView tvFrom;
+    private final TextView tvTo;
+    private final TextView[] chips;
+    private LocalDate from;
+    private LocalDate to;
+
+    @SuppressLint("InflateParams") // dialog content has no parent to measure against
+    private ReportFilterBottomSheet(@NonNull AppCompatActivity activity, @NonNull ReportType type) {
+        this.activity = activity;
+        this.type = type;
+        sheet = new BottomSheetDialog(activity);
+        View view = activity.getLayoutInflater().inflate(R.layout.bottom_sheet_report_filter, null);
+        sheet.setContentView(view);
+
+        ((TextView) view.findViewById(R.id.tvSelectedReportTitle)).setText(type.title);
+        vehicle = new VehicleField(activity, view.findViewById(R.id.stVehicleField), false);
+        banner = new InlineBanner(view.findViewById(R.id.inlineBanner));
+        tvFrom = view.findViewById(R.id.tvFromDate);
+        tvTo = view.findViewById(R.id.tvToDate);
+        chips = new TextView[]{
+                view.findViewById(R.id.chipRange7), view.findViewById(R.id.chipRange30),
+                view.findViewById(R.id.chipRange90), view.findViewById(R.id.chipRangeCustom)};
+
+        for (int i = 0; i < QUICK_DAYS.length; i++) {
+            final int days = QUICK_DAYS[i];
+            chips[i].setOnClickListener(v -> quick(days));
+        }
+        chips[3].setOnClickListener(v -> pickRange());
+        tvFrom.setOnClickListener(v -> pickRange());
+        tvTo.setOnClickListener(v -> pickRange());
+        view.findViewById(R.id.btnCloseFilter).setOnClickListener(v -> sheet.dismiss());
+        view.findViewById(R.id.btnSubmitReport).setOnClickListener(v -> submit());
+
+        quick(30);
+        sheet.getBehavior().setState(BottomSheetBehavior.STATE_EXPANDED);
+        sheet.getBehavior().setSkipCollapsed(true);
+    }
 
     public static void show(AppCompatActivity activity, ReportType type) {
-        BottomSheetDialog dialog = new BottomSheetDialog(activity);
-        View view = activity.getLayoutInflater().inflate(R.layout.bottom_sheet_report_filter, null);
-        dialog.setContentView(view);
-
-        TextView tvTitle = view.findViewById(R.id.tvSelectedReportTitle);
-        if (tvTitle != null) tvTitle.setText(type.title);
-
-        ImageView btnClose = view.findViewById(R.id.btnCloseFilter);
-        if (btnClose != null) btnClose.setOnClickListener(v -> dialog.dismiss());
-
-        Spinner spinnerVehicles = view.findViewById(R.id.spinnerDevices);
-        TextView tvFromDate = view.findViewById(R.id.tvFromDate);
-        TextView tvToDate = view.findViewById(R.id.tvToDate);
-        TextView tvFilterError = view.findViewById(R.id.tvFilterError);
-        View btnSubmit = view.findViewById(R.id.btnSubmitReport);
-
-        List<DashboardVehicle> vehicles = new ArrayList<>();
-        ArrayAdapter<String> vehicleAdapter = new ArrayAdapter<>(
-                activity, android.R.layout.simple_spinner_item, new ArrayList<>());
-        vehicleAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item);
-        if (spinnerVehicles != null) spinnerVehicles.setAdapter(vehicleAdapter);
-
-        // Calendars default to today (To) and 30 days ago (From) -- a
-        // sensible starting point the user can still change, matching
-        // TripHistoryActivity's own INITIAL_RANGE_DAYS default.
-        Calendar calFrom = Calendar.getInstance();
-        calFrom.add(Calendar.DAY_OF_YEAR, -30);
-        Calendar calTo = Calendar.getInstance();
-
-        java.text.SimpleDateFormat displayFormat = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US);
-        if (tvFromDate != null) tvFromDate.setText(displayFormat.format(calFrom.getTime()));
-        if (tvToDate != null) tvToDate.setText(displayFormat.format(calTo.getTime()));
-
-        if (tvFromDate != null) {
-            tvFromDate.setOnClickListener(v -> showDatePicker(activity, calFrom, () ->
-                    tvFromDate.setText(displayFormat.format(calFrom.getTime()))));
-        }
-        if (tvToDate != null) {
-            tvToDate.setOnClickListener(v -> showDatePicker(activity, calTo, () ->
-                    tvToDate.setText(displayFormat.format(calTo.getTime()))));
-        }
-
-        loadVehicles(activity, vehicles, vehicleAdapter);
-
-        if (btnSubmit != null) {
-            btnSubmit.setOnClickListener(v -> {
-                if (tvFilterError != null) tvFilterError.setVisibility(View.GONE);
-
-                if (vehicles.isEmpty() || spinnerVehicles == null
-                        || spinnerVehicles.getSelectedItemPosition() < 0
-                        || spinnerVehicles.getSelectedItemPosition() >= vehicles.size()) {
-                    showFilterError(tvFilterError, "Select a vehicle first.");
-                    return;
-                }
-
-                // Normalize to the full selected day in each direction --
-                // From at 00:00:00, To at 23:59:59 -- so picking the same
-                // day for both fields still yields a valid, non-empty
-                // report window rather than a zero-second range.
-                Calendar rangeFrom = (Calendar) calFrom.clone();
-                rangeFrom.set(Calendar.HOUR_OF_DAY, 0);
-                rangeFrom.set(Calendar.MINUTE, 0);
-                rangeFrom.set(Calendar.SECOND, 0);
-
-                Calendar rangeTo = (Calendar) calTo.clone();
-                rangeTo.set(Calendar.HOUR_OF_DAY, 23);
-                rangeTo.set(Calendar.MINUTE, 59);
-                rangeTo.set(Calendar.SECOND, 59);
-
-                if (rangeTo.getTimeInMillis() <= rangeFrom.getTimeInMillis()) {
-                    showFilterError(tvFilterError, "'To' date must be after 'From' date.");
-                    return;
-                }
-
-                long rangeDays = (rangeTo.getTimeInMillis() - rangeFrom.getTimeInMillis()) / (24L * 60 * 60 * 1000);
-                if (rangeDays > MAX_REPORT_RANGE_DAYS) {
-                    showFilterError(tvFilterError, "Reports are limited to " + MAX_REPORT_RANGE_DAYS + " days. Pick a shorter range.");
-                    return;
-                }
-
-                DashboardVehicle selectedVehicle = vehicles.get(spinnerVehicles.getSelectedItemPosition());
-                dialog.dismiss();
-                launchReport(activity, type, selectedVehicle, rangeFrom.getTimeInMillis(), rangeTo.getTimeInMillis());
-            });
-        }
-
-        dialog.show();
+        ReportFilterBottomSheet s = new ReportFilterBottomSheet(activity, type);
+        s.sheet.show();
+        s.vehicle.load(null);
     }
 
-    private static void showDatePicker(AppCompatActivity activity, Calendar target, Runnable onPicked) {
-        new DatePickerDialog(activity, (view, year, month, dayOfMonth) -> {
-            target.set(Calendar.YEAR, year);
-            target.set(Calendar.MONTH, month);
-            target.set(Calendar.DAY_OF_MONTH, dayOfMonth);
-            onPicked.run();
-        }, target.get(Calendar.YEAR), target.get(Calendar.MONTH), target.get(Calendar.DAY_OF_MONTH)).show();
+    // ------------------------------------------------------------------------------- range
+
+    private static LocalDate today() {
+        return LocalDate.now(ZoneId.systemDefault());
     }
 
-    private static void showFilterError(TextView tvFilterError, String message) {
-        if (tvFilterError == null) return;
-        tvFilterError.setText(message);
-        tvFilterError.setVisibility(View.VISIBLE);
+    private void quick(int days) {
+        to = today();
+        from = to.minusDays(days - 1L);
+        showRange(days == 7 ? 0 : days == 30 ? 1 : 2);
     }
 
-    // FIX #1 (endpoint): was getVehiclesByCustomer() -- GET
-    // api/Vehicles/customer/{customerId}, which VehicleRepository
-    // .GetByCustomerAsync (API side) filters to `CustomerId == customerId`,
-    // i.e. OWNED vehicles only. Shared and demo vehicles never appeared in
-    // this spinner. HomeActivity/VehiclesActivity already abandoned that
-    // endpoint for their vehicle lists in favor of the dashboard endpoint
-    // used below, which is the confirmed-complete source (owned + accepted
-    // shares + the shared demo vehicle).
-    //
-    // FIX #2 (customer id source -- the actual reason the spinner was
-    // showing NOTHING, not just an incomplete list): this previously read
-    // customerId from SessionManager.getCustomerId(), a SharedPreferences
-    // value written only by SessionManager.createLoginSession() -- which is
-    // dead code, never called anywhere in this app. getCustomerId() has
-    // therefore always returned null here, which hit loadVehicles()'s old
-    // early-return before any network call was made -- silently, no log, no
-    // toast, exactly the empty-box-no-arrow symptom reported. HomeActivity
-    // never had this problem because it resolves the customer fresh from
-    // the signed-in Firebase user via GET api/Customers/me (see
-    // HomeActivity.loadUserData()/extractCustomer()) and keeps it in a
-    // local field -- not SessionManager. This method now does the same
-    // resolution itself, so the caller (the More tab) does not have to hand
-    // down a customerId.
-    private static void loadVehicles(
-            AppCompatActivity activity, List<DashboardVehicle> outVehicles, ArrayAdapter<String> adapter) {
-        if (FirebaseAuth.getInstance().getCurrentUser() == null) return;
+    private void showRange(int chip) {
+        banner.hide();
+        tvFrom.setText(from.format(SHOWN));
+        tvTo.setText(to.format(SHOWN));
+        tvFrom.setContentDescription(activity.getString(R.string.st_report_from) + ", " + tvFrom.getText());
+        tvTo.setContentDescription(activity.getString(R.string.st_report_to) + ", " + tvTo.getText());
+        for (int i = 0; i < chips.length; i++) {
+            boolean on = i == chip;
+            chips[i].setSelected(on);
+            chips[i].setContentDescription(chips[i].getText() + (on ? ", " + activity.getString(R.string.st_a11y_selected) : ""));
+        }
+    }
 
-        ApiService api = ApiClient.getClient().create(ApiService.class);
-        api.getMyProfile().enqueue(new Callback<ResponseBody>() {
-            @Override
-            public void onResponse(Call<ResponseBody> call, Response<ResponseBody> response) {
-                try (ResponseBody body = response.body()) {
-                    if (!response.isSuccessful() || body == null) {
-                        Log.w("ReportFilterSheet", "getMyProfile failed, code " + response.code());
-                        Toast.makeText(activity, "Couldn't load your profile.", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    CustomerResponse customer = extractCustomer(body.string());
-                    if (customer == null || customer.getCustomerId() == null) {
-                        Log.w("ReportFilterSheet", "getMyProfile returned no customer id");
-                        Toast.makeText(activity, "Couldn't load your profile.", Toast.LENGTH_SHORT).show();
-                        return;
-                    }
-                    fetchDashboardVehicles(activity, customer.getCustomerId(), api, outVehicles, adapter);
-                } catch (Exception e) {
-                    Log.e("ReportFilterSheet", "getMyProfile parse error", e);
-                }
-            }
-
-            @Override
-            public void onFailure(Call<ResponseBody> call, Throwable t) {
-                Log.e("ReportFilterSheet", "getMyProfile network error", t);
-                Toast.makeText(activity, "Network error loading your profile.", Toast.LENGTH_SHORT).show();
+    /** Date-range picker; selections are UTC midnights, as MaterialDatePicker works. */
+    private void pickRange() {
+        if (activity.getSupportFragmentManager().isStateSaved()) return;
+        CalendarConstraints constraints = new CalendarConstraints.Builder()
+                .setEnd(utcMillis(today()))
+                .setValidator(DateValidatorPointBackward.before(utcMillis(today()) + 1))
+                .build();
+        MaterialDatePicker<Pair<Long, Long>> picker = MaterialDatePicker.Builder.dateRangePicker()
+                .setTitleText(activity.getString(R.string.st_report_pick_days))
+                .setSelection(new Pair<>(utcMillis(from), utcMillis(to)))
+                .setCalendarConstraints(constraints)
+                .setPositiveButtonText(activity.getString(R.string.st_action_done))
+                .build();
+        picker.addOnPositiveButtonClickListener(sel -> {
+            if (sel == null || sel.first == null || sel.second == null) return;
+            from = Instant.ofEpochMilli(sel.first).atZone(ZoneOffset.UTC).toLocalDate();
+            to = Instant.ofEpochMilli(sel.second).atZone(ZoneOffset.UTC).toLocalDate();
+            showRange(3);
+            if (days() > MAX_REPORT_DAYS) {
+                banner.showError(activity.getString(R.string.st_report_too_long, MAX_REPORT_DAYS), null);
             }
         });
+        picker.show(activity.getSupportFragmentManager(), "report_range");
     }
 
-    private static void fetchDashboardVehicles(
-            AppCompatActivity activity, String customerId, ApiService api,
-            List<DashboardVehicle> outVehicles, ArrayAdapter<String> adapter) {
-        api.getCustomerDashboard(customerId).enqueue(new Callback<ResponseBody>() {
-            @Override
-            public void onResponse(Call<ResponseBody> call, Response<ResponseBody> response) {
-                try (ResponseBody body = response.body()) {
-                    if (response.isSuccessful() && body != null) {
-                        List<DashboardVehicle> parsed = parseVehicles(body.string());
-                        outVehicles.clear();
-                        outVehicles.addAll(parsed);
-
-                        List<String> labels = new ArrayList<>();
-                        for (DashboardVehicle v : parsed) {
-                            String label = v.getVehicleNumber() != null ? v.getVehicleNumber() : "Vehicle";
-                            if (v.isShared()) label += " (Shared)";
-                            labels.add(label);
-                        }
-                        adapter.clear();
-                        adapter.addAll(labels);
-                        adapter.notifyDataSetChanged();
-                    } else {
-                        Log.w("ReportFilterSheet", "loadVehicles failed, code " + response.code());
-                        Toast.makeText(activity, "Couldn't load your vehicles.", Toast.LENGTH_SHORT).show();
-                    }
-                } catch (Exception e) {
-                    Log.e("ReportFilterSheet", "loadVehicles parse error", e);
-                }
-            }
-
-            @Override
-            public void onFailure(Call<ResponseBody> call, Throwable t) {
-                Log.e("ReportFilterSheet", "loadVehicles network error", t);
-                Toast.makeText(activity, "Network error loading your vehicles.", Toast.LENGTH_SHORT).show();
-            }
-        });
+    private static long utcMillis(LocalDate d) {
+        return d.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli();
     }
 
-    // Same "data.<object>" envelope HomeActivity.extractCustomer()/
-    // extractObject() already parse -- duplicated here in miniature rather
-    // than pulled into a shared utility class, matching this file's
-    // existing parseVehicles() precedent below.
-    private static CustomerResponse extractCustomer(String json) {
-        if (json == null || json.trim().isEmpty()) return null;
-        try {
-            Gson gson = new Gson();
-            JsonObject root = gson.fromJson(json, JsonObject.class);
-            if (root != null && root.has("data") && root.get("data").isJsonObject()) {
-                return gson.fromJson(root.getAsJsonObject("data"), CustomerResponse.class);
-            }
-            return gson.fromJson(json, CustomerResponse.class);
-        } catch (Exception e) {
-            Log.e("ReportFilterSheet", "extractCustomer parse error", e);
-            return null;
+    private long days() {
+        return ChronoUnit.DAYS.between(from, to) + 1;
+    }
+
+    // ------------------------------------------------------------------------------ submit
+
+    private void submit() {
+        banner.hide();
+        DashboardVehicle chosen = vehicle.get();
+        if (chosen == null) {
+            banner.showError(activity.getString(vehicle.hasNoVehicles()
+                    ? R.string.st_report_no_vehicles : R.string.st_field_vehicle_pick), null);
+            return;
         }
-    }
-
-    // Same "data.vehicles" envelope HomeActivity already parses for the
-    // dashboard endpoint.
-    private static List<DashboardVehicle> parseVehicles(String json) {
-        List<DashboardVehicle> list = new ArrayList<>();
-        if (json == null || json.trim().isEmpty()) return list;
-        try {
-            Gson gson = new Gson();
-            JsonObject root = gson.fromJson(json, JsonObject.class);
-            if (root == null || !root.has("data") || root.get("data").isJsonNull()) return list;
-            JsonObject data = root.getAsJsonObject("data");
-            if (data == null || !data.has("vehicles") || !data.get("vehicles").isJsonArray()) return list;
-
-            Type listType = new TypeToken<List<DashboardVehicle>>() {}.getType();
-            List<DashboardVehicle> parsed = gson.fromJson(data.getAsJsonArray("vehicles"), listType);
-            if (parsed != null) list = parsed;
-        } catch (Exception e) {
-            Log.e("ReportFilterSheet", "parseVehicles error", e);
+        if (to.isBefore(from)) {
+            banner.showError(activity.getString(R.string.st_report_order), null);
+            return;
         }
-        return list;
+        if (days() > MAX_REPORT_DAYS) {
+            banner.showError(activity.getString(R.string.st_report_too_long, MAX_REPORT_DAYS), null);
+            return;
+        }
+        ZoneId zone = ZoneId.systemDefault();
+        long fromMillis = from.atStartOfDay(zone).toInstant().toEpochMilli();
+        long toMillis = to.atTime(23, 59, 59).atZone(zone).toInstant().toEpochMilli();
+        sheet.dismiss();
+        launch(chosen, fromMillis, toMillis);
     }
 
-    private static void launchReport(
-            AppCompatActivity activity, ReportType type, DashboardVehicle vehicle, long fromMillis, long toMillis) {
-        String vehicleId = vehicle.getVehicleId();
-        String vehicleName = vehicle.getVehicleNumber();
-
+    private void launch(DashboardVehicle v, long fromMillis, long toMillis) {
+        Intent intent;
         switch (type) {
-            case TRIP: {
-                Intent intent = new Intent(activity, TripHistoryActivity.class);
-                intent.putExtra(TripHistoryActivity.EXTRA_VEHICLE_ID, vehicleId);
-                intent.putExtra(TripHistoryActivity.EXTRA_VEHICLE_NAME, vehicleName);
+            case TRIP:
+                intent = new Intent(activity, TripHistoryActivity.class);
+                intent.putExtra(TripHistoryActivity.EXTRA_VEHICLE_ID, v.getVehicleId());
+                intent.putExtra(TripHistoryActivity.EXTRA_VEHICLE_NAME, v.getVehicleNumber());
                 intent.putExtra(TripHistoryActivity.EXTRA_REPORT_FROM_MILLIS, fromMillis);
                 intent.putExtra(TripHistoryActivity.EXTRA_REPORT_TO_MILLIS, toMillis);
-                activity.startActivity(intent);
                 break;
-            }
-            case KM: {
-                // FIX: was ValueActivity (the live Today/Week/Month/All stats
-                // screen) with a fixed range bolted on -- one chart metric at a
-                // time, no itemized daily detail. KmReportActivity is a
-                // dedicated report screen: period totals plus a full,
-                // scrollable day-by-day breakdown, built for exactly this.
-                Intent intent = new Intent(activity, KmReportActivity.class);
-                intent.putExtra(KmReportActivity.EXTRA_VEHICLE_ID, vehicleId);
-                intent.putExtra(KmReportActivity.EXTRA_VEHICLE_NAME, vehicleName);
-                intent.putExtra(KmReportActivity.EXTRA_FROM_MILLIS, fromMillis);
-                intent.putExtra(KmReportActivity.EXTRA_TO_MILLIS, toMillis);
-                activity.startActivity(intent);
+            case ALERT:
+                intent = new Intent(activity, AlertReportActivity.class);
                 break;
-            }
-            case ALERT: {
-                Intent intent = new Intent(activity, AlertReportActivity.class);
-                intent.putExtra(AlertReportActivity.EXTRA_VEHICLE_ID, vehicleId);
-                intent.putExtra(AlertReportActivity.EXTRA_VEHICLE_NAME, vehicleName);
-                intent.putExtra(AlertReportActivity.EXTRA_FROM_MILLIS, fromMillis);
-                intent.putExtra(AlertReportActivity.EXTRA_TO_MILLIS, toMillis);
-                activity.startActivity(intent);
+            case STOP_ALERT:
+                intent = new Intent(activity, StopReportActivity.class);
                 break;
-            }
-            case STOP_ALERT: {
-                Intent intent = new Intent(activity, StopReportActivity.class);
-                intent.putExtra(StopReportActivity.EXTRA_VEHICLE_ID, vehicleId);
-                intent.putExtra(StopReportActivity.EXTRA_VEHICLE_NAME, vehicleName);
-                intent.putExtra(StopReportActivity.EXTRA_FROM_MILLIS, fromMillis);
-                intent.putExtra(StopReportActivity.EXTRA_TO_MILLIS, toMillis);
-                activity.startActivity(intent);
+            case KM:
+            default:
+                intent = new Intent(activity, KmReportActivity.class);
                 break;
-            }
         }
+        if (type != ReportType.TRIP) {
+            // The three report screens share one set of extras (ReportRange).
+            intent.putExtra(KmReportActivity.EXTRA_VEHICLE_ID, v.getVehicleId());
+            intent.putExtra(KmReportActivity.EXTRA_VEHICLE_NAME, v.getVehicleNumber());
+            intent.putExtra(KmReportActivity.EXTRA_FROM_MILLIS, fromMillis);
+            intent.putExtra(KmReportActivity.EXTRA_TO_MILLIS, toMillis);
+        }
+        activity.startActivity(intent);
     }
 }

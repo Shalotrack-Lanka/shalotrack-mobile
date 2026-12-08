@@ -74,6 +74,24 @@ public class AlertAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> 
             if (apiName != null) for (Kind k : values()) if (k.apiName.equalsIgnoreCase(apiName)) return k;
             return OTHER;
         }
+
+        /** The kind's name as shown to the customer ("Over-speed"). */
+        @StringRes
+        public int titleRes() {
+            return title;
+        }
+
+        /** The same colour family as a record pill (reports' per-kind counts). */
+        public com.example.letstracklanka.ui.common.Pill.Tone pillTone() {
+            switch (tone) {
+                case DANGER:
+                    return com.example.letstracklanka.ui.common.Pill.Tone.RED;
+                case WARNING:
+                    return com.example.letstracklanka.ui.common.Pill.Tone.AMBER;
+                default:
+                    return com.example.letstracklanka.ui.common.Pill.Tone.NAVY;
+            }
+        }
     }
 
     enum Tone {

@@ -2,16 +2,18 @@ package com.example.letstracklanka.ui.history;
 
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.drawable.Drawable;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
-import android.util.Log;
 import android.view.View;
-import android.widget.ImageView;
+import android.widget.ImageButton;
+import android.widget.LinearLayout;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
+import androidx.annotation.ColorRes;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.content.ContextCompat;
@@ -20,7 +22,15 @@ import com.example.letstracklanka.R;
 import com.example.letstracklanka.data.model.TrackingPoint;
 import com.example.letstracklanka.data.remote.ApiClient;
 import com.example.letstracklanka.data.remote.ShaloTrackApi;
+import com.example.letstracklanka.ui.common.EdgeToEdge;
+import com.example.letstracklanka.ui.common.Figures;
+import com.example.letstracklanka.ui.common.InlineBanner;
+import com.example.letstracklanka.ui.common.StatTile;
+import com.example.letstracklanka.ui.common.TimeText;
+import com.example.letstracklanka.ui.common.TopBar;
 import com.example.letstracklanka.ui.main.AddressResolver;
+import com.example.letstracklanka.utils.ApiErrors;
+import com.example.letstracklanka.utils.ApiJson;
 import com.google.android.gms.maps.CameraUpdateFactory;
 import com.google.android.gms.maps.GoogleMap;
 import com.google.android.gms.maps.SupportMapFragment;
@@ -28,23 +38,16 @@ import com.google.android.gms.maps.model.BitmapDescriptor;
 import com.google.android.gms.maps.model.BitmapDescriptorFactory;
 import com.google.android.gms.maps.model.LatLng;
 import com.google.android.gms.maps.model.LatLngBounds;
+import com.google.android.gms.maps.model.MapStyleOptions;
 import com.google.android.gms.maps.model.Marker;
 import com.google.android.gms.maps.model.MarkerOptions;
 import com.google.android.gms.maps.model.Polyline;
 import com.google.android.gms.maps.model.PolylineOptions;
-import com.google.gson.Gson;
-import com.google.gson.JsonObject;
-import com.google.gson.reflect.TypeToken;
 
-import java.text.ParseException;
-import java.text.SimpleDateFormat;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collections;
-import java.util.Comparator;
-import java.util.Date;
 import java.util.List;
-import java.util.Locale;
-import java.util.TimeZone;
 
 import okhttp3.ResponseBody;
 import retrofit2.Call;
@@ -52,10 +55,10 @@ import retrofit2.Callback;
 import retrofit2.Response;
 
 /**
- * Trip playback: loads the raw GPS points for one specific trip's time window
- * (reusing the same endpoint and TrackingPoint model built earlier for the live
- * trail feature -- no new backend work needed) and lets the user scrub through
- * or auto-play the route, watching a marker retrace exactly what happened.
+ * Trip playback: loads the GPS points for one trip's time window (GET api/GpsTracking/history) and lets
+ * the customer play or scrub through the route, watching the vehicle retrace it. Start, end and figures
+ * come from the trip list that opened this screen; stops and idle time are worked out here from the
+ * points (stationary for a minute or more). No Toast or dialog.
  */
 public class TripDetailActivity extends AppCompatActivity {
 
@@ -70,490 +73,398 @@ public class TripDetailActivity extends AppCompatActivity {
 
     private static final int PLAYBACK_INTERVAL_MS = 300;
     private static final int[] SPEED_MULTIPLIERS = {1, 2, 4};
-
-    // Same real fix as TripHistoryAdapter's identical bug: the backend
-    // orders GPS points most-recent-first and truncates at whatever
-    // limit is requested, so a long trip with more raw points than this
-    // would silently drop its earliest points. Not a hard backend cap
-    // (GpsTrackingFilter.PageSize has no upper bound); this is a
-    // request-side value.
+    /**
+     * The API returns points newest first and stops at the requested count, so a long trip with more points
+     * than this would lose its beginning. Not a server cap; a request-side ceiling.
+     */
     private static final int MAX_TRIP_HISTORY_POINTS = 10000;
+    private static final double STATIONARY_KMH = 3.0;
+    private static final long STATIONARY_MIN_MS = 60_000;
 
     private ShaloTrackApi trackingApi;
-    private AddressResolver addressResolver;
+    private String vehicleId, fromIso, toIso;
 
-    private GoogleMap mMap;
+    private GoogleMap map;
     private Marker playbackMarker;
     private Polyline traveledPolyline;
-    private Polyline fullRoutePolyline;
-
-    private List<TrackingPoint> points = new ArrayList<>();
+    private final List<TrackingPoint> points = new ArrayList<>();
+    private final List<LatLng> route = new ArrayList<>();
     private int currentIndex = 0;
-    private boolean isPlaying = false;
-    private boolean programmaticSeekUpdate = false;
-    private int speedMultiplierIndex = 0;   // index into SPEED_MULTIPLIERS
+    private boolean playing = false;
+    private boolean programmaticSeek = false;
+    private int speedIndex = 0;
 
     private final Handler playbackHandler = new Handler(Looper.getMainLooper());
-    private Runnable playbackRunnable;
+    private final Runnable tick = new Runnable() {
+        @Override
+        public void run() {
+            if (currentIndex >= points.size() - 1) {
+                pause();
+                return;
+            }
+            currentIndex = Math.min(currentIndex + SPEED_MULTIPLIERS[speedIndex], points.size() - 1);
+            showPosition(currentIndex);
+            playbackHandler.postDelayed(this, PLAYBACK_INTERVAL_MS);
+        }
+    };
 
-    private SeekBar seekPlayback;
-    private ImageView btnPlayPause;
-    private View btnRecenter;
-    private TextView tvSpeedometerValue, tvSpeedometerTime;
-    private TextView tvJourneyDistance, tvJourneyTimeRange;
-    private TextView tvDetailStartAddress, tvDetailEndAddress, tvDetailStartTime, tvDetailEndTime;
-    private TextView tvDetailVehicleName, tvDetailDate, btnPlaybackSpeed;
-    private TextView tvStatDistance, tvStatDuration, tvStatMaxSpeed, tvStatAvgSpeed, tvStatIdleCount;
-    private View progressTripDetail;
+    private InlineBanner banner;
+    private SeekBar seek;
+    private ImageButton btnPlay;
+    private TextView btnSpeed, tvSpeed, tvSpeedTime, tvPlaybackStart, tvPlaybackEnd;
+    private TextView tvStartAddress, tvEndAddress, tvStartTime, tvEndTime;
+    private View progress, speedCard, tripStart, tripEnd;
+    private StatTile stopsTile, idleTile;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
         setContentView(R.layout.activity_trip_detail);
 
+        vehicleId = getIntent().getStringExtra(EXTRA_VEHICLE_ID);
+        fromIso = getIntent().getStringExtra(EXTRA_FROM_ISO);
+        toIso = getIntent().getStringExtra(EXTRA_TO_ISO);
+        String plate = getIntent().getStringExtra(EXTRA_VEHICLE_NAME);
+        TopBar.bind(this, getString(R.string.st_trip_title), plate, headerLine());
+        EdgeToEdge.padBottom(findViewById(R.id.tripContent));
+
         trackingApi = ApiClient.getClient().create(ShaloTrackApi.class);
-        addressResolver = new AddressResolver(this);
+        banner = InlineBanner.in(this);
+        seek = findViewById(R.id.seekPlayback);
+        btnPlay = findViewById(R.id.btnPlayPause);
+        btnSpeed = findViewById(R.id.btnPlaybackSpeed);
+        tvSpeed = findViewById(R.id.tvSpeedometerValue);
+        tvSpeedTime = findViewById(R.id.tvSpeedometerTime);
+        tvPlaybackStart = findViewById(R.id.tvPlaybackStart);
+        tvPlaybackEnd = findViewById(R.id.tvPlaybackEnd);
+        tvStartAddress = findViewById(R.id.tvDetailStartAddress);
+        tvEndAddress = findViewById(R.id.tvDetailEndAddress);
+        tvStartTime = findViewById(R.id.tvDetailStartTime);
+        tvEndTime = findViewById(R.id.tvDetailEndTime);
+        progress = findViewById(R.id.progressTripDetail);
+        speedCard = findViewById(R.id.cardTripSpeed);
+        tripStart = findViewById(R.id.tripStart);
+        tripEnd = findViewById(R.id.tripEnd);
 
-        initViews();
-        populateHeaderAndStats();
+        tvStartAddress.setText(R.string.st_trip_finding);
+        tvEndAddress.setText(R.string.st_trip_finding);
+        tvStartTime.setText(TimeText.clock(fromIso));
+        tvEndTime.setText(TimeText.clock(toIso));
+        tvPlaybackStart.setText(TimeText.clock(fromIso));
+        tvPlaybackEnd.setText(TimeText.clock(toIso));
+        speedCard.setVisibility(View.INVISIBLE);
+        buildTiles();
+        bindControls();
 
-        SupportMapFragment mapFragment = (SupportMapFragment) getSupportFragmentManager()
-                .findFragmentById(R.id.mapTripDetail);
-        if (mapFragment != null) {
-            mapFragment.getMapAsync(this::onMapReady);
-        }
+        SupportMapFragment fragment = (SupportMapFragment) getSupportFragmentManager().findFragmentById(R.id.mapTripDetail);
+        if (fragment != null) fragment.getMapAsync(this::onMapReady);
     }
 
-    private void initViews() {
-        View btnBack = findViewById(R.id.btnBack);
-        if (btnBack != null) btnBack.setOnClickListener(v -> finish());
+    private String headerLine() {
+        Instant start = TimeText.parse(fromIso);
+        if (start == null) return "";
+        return getString(R.string.st_trip_line,
+                Figures.day(start.atZone(java.time.ZoneId.systemDefault()).toLocalDate().toString()),
+                TimeText.clock(fromIso), TimeText.clock(toIso));
+    }
 
-        seekPlayback = findViewById(R.id.seekPlayback);
-        btnPlayPause = findViewById(R.id.btnPlayPause);
-        btnPlaybackSpeed = findViewById(R.id.btnPlaybackSpeed);
-        btnRecenter = findViewById(R.id.btnRecenter);
-        tvSpeedometerValue = findViewById(R.id.tvSpeedometerValue);
-        tvSpeedometerTime = findViewById(R.id.tvSpeedometerTime);
-        tvJourneyDistance = findViewById(R.id.tvJourneyDistance);
-        tvJourneyTimeRange = findViewById(R.id.tvJourneyTimeRange);
-        tvDetailStartAddress = findViewById(R.id.tvDetailStartAddress);
-        tvDetailEndAddress = findViewById(R.id.tvDetailEndAddress);
-        tvDetailStartTime = findViewById(R.id.tvDetailStartTime);
-        tvDetailEndTime = findViewById(R.id.tvDetailEndTime);
-        tvDetailVehicleName = findViewById(R.id.tvDetailVehicleName);
-        tvDetailDate = findViewById(R.id.tvDetailDate);
-        tvStatDistance = findViewById(R.id.tvStatDistance);
-        tvStatDuration = findViewById(R.id.tvStatDuration);
-        tvStatMaxSpeed = findViewById(R.id.tvStatMaxSpeed);
-        tvStatAvgSpeed = findViewById(R.id.tvStatAvgSpeed);
-        tvStatIdleCount = findViewById(R.id.tvStatIdleCount);
-        progressTripDetail = findViewById(R.id.progressTripDetail);
+    private void buildTiles() {
+        double distance = getIntent().getDoubleExtra(EXTRA_DISTANCE_KM, 0);
+        double minutes = getIntent().getDoubleExtra(EXTRA_DURATION_MIN, 0);
+        double avg = getIntent().getDoubleExtra(EXTRA_AVG_SPEED, 0);
+        double top = getIntent().getDoubleExtra(EXTRA_MAX_SPEED, 0);
+        LinearLayout box = findViewById(R.id.tripTiles);
+        StatTile[] a = StatTile.row(box, 3, 8, 10);
+        a[0].label(getString(R.string.st_trip_distance), 0).value(Figures.km(distance), getString(R.string.st_fig_km_unit));
+        a[1].label(getString(R.string.st_trip_time), 0).value(Figures.hoursMinutes(this, minutes), null);
+        stopsTile = a[2].label(getString(R.string.st_trip_stops), 0).value("–", null);
+        StatTile[] b = StatTile.row(box, 3, 8, 8);
+        b[0].label(getString(R.string.st_trip_avg), 0).value(Figures.speed(avg), getString(R.string.st_fig_kmh));
+        b[1].label(getString(R.string.st_trip_top), 0).value(Figures.speed(top), getString(R.string.st_fig_kmh));
+        idleTile = b[2].label(getString(R.string.st_trip_idle), 0).value("–", null);
+    }
 
-        btnPlayPause.setOnClickListener(v -> togglePlayback());
-
-        // NEW: recenters the camera on the current playback position --
-        // useful once the user has panned/zoomed away while scrubbing.
-        if (btnRecenter != null) {
-            btnRecenter.setOnClickListener(v -> {
-                if (mMap == null || points.isEmpty()) return;
-                TrackingPoint p = points.get(Math.min(currentIndex, points.size() - 1));
-                mMap.animateCamera(CameraUpdateFactory.newLatLngZoom(
-                        new LatLng(p.getLatitude(), p.getLongitude()), 16f));
-            });
-        }
-
-        btnPlaybackSpeed.setOnClickListener(v -> {
-            speedMultiplierIndex = (speedMultiplierIndex + 1) % SPEED_MULTIPLIERS.length;
-            btnPlaybackSpeed.setText(SPEED_MULTIPLIERS[speedMultiplierIndex] + "x");
+    private void bindControls() {
+        btnPlay.setOnClickListener(v -> {
+            if (playing) pause();
+            else play();
         });
-
-        seekPlayback.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+        showSpeedLabel();
+        btnSpeed.setOnClickListener(v -> {
+            speedIndex = (speedIndex + 1) % SPEED_MULTIPLIERS.length;
+            showSpeedLabel();
+        });
+        findViewById(R.id.btnRecenter).setOnClickListener(v -> {
+            if (map == null || points.isEmpty()) return;
+            map.animateCamera(CameraUpdateFactory.newLatLngZoom(route.get(Math.min(currentIndex, route.size() - 1)), 16f));
+        });
+        seek.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
             @Override
-            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
-                if (fromUser && !programmaticSeekUpdate) {
-                    pausePlayback();
-                    currentIndex = progress;
-                    updatePlaybackPosition(currentIndex);
+            public void onProgressChanged(SeekBar seekBar, int value, boolean fromUser) {
+                if (fromUser && !programmaticSeek && !points.isEmpty()) {
+                    pause();
+                    currentIndex = Math.min(value, points.size() - 1);
+                    showPosition(currentIndex);
                 }
             }
-            @Override public void onStartTrackingTouch(SeekBar seekBar) { }
-            @Override public void onStopTrackingTouch(SeekBar seekBar) { }
+
+            @Override
+            public void onStartTrackingTouch(SeekBar seekBar) { }
+
+            @Override
+            public void onStopTrackingTouch(SeekBar seekBar) { }
         });
     }
 
-    private void populateHeaderAndStats() {
-        String vehicleName = getIntent().getStringExtra(EXTRA_VEHICLE_NAME);
-        double distanceKm = getIntent().getDoubleExtra(EXTRA_DISTANCE_KM, 0);
-        double durationMin = getIntent().getDoubleExtra(EXTRA_DURATION_MIN, 0);
-        double maxSpeed = getIntent().getDoubleExtra(EXTRA_MAX_SPEED, 0);
-        double avgSpeed = getIntent().getDoubleExtra(EXTRA_AVG_SPEED, 0);
-        String fromIso = getIntent().getStringExtra(EXTRA_FROM_ISO);
-        String toIso = getIntent().getStringExtra(EXTRA_TO_ISO);
-
-        if (vehicleName != null) tvDetailVehicleName.setText(vehicleName);
-        tvDetailDate.setText(formatDate(fromIso));
-
-        tvStatDistance.setText(String.format(Locale.getDefault(), "%.1f km", distanceKm));
-        tvStatDuration.setText(formatDuration(durationMin));
-        tvStatMaxSpeed.setText((int) maxSpeed + " km/h");
-        tvStatAvgSpeed.setText((int) avgSpeed + " km/h");
-
-        // NEW: floating journey-info pill over the map, matching the
-        // reference's "X km Journey / time range" card. All real data,
-        // same values already passed via Intent, just surfaced here too.
-        if (tvJourneyDistance != null) {
-            tvJourneyDistance.setText(String.format(Locale.getDefault(), "%.1f km Journey", distanceKm));
-        }
-        if (tvJourneyTimeRange != null) {
-            tvJourneyTimeRange.setText(formatTime(fromIso) + " - " + formatTime(toIso)
-                    + " (" + formatDuration(durationMin) + ")");
-        }
+    private void showSpeedLabel() {
+        int x = SPEED_MULTIPLIERS[speedIndex];
+        btnSpeed.setText(getString(R.string.st_trip_speed_label, x));
+        btnSpeed.setContentDescription(getString(R.string.st_trip_speed, x));
     }
+
+    // ------------------------------------------------------------------------------ map + data
 
     private void onMapReady(GoogleMap googleMap) {
-        mMap = googleMap;
-        loadTripPoints();
+        map = googleMap;
+        try {
+            map.setMapStyle(MapStyleOptions.loadRawResourceStyle(this, R.raw.map_style_daylight));
+        } catch (Exception ignored) {
+            // the default style is fine
+        }
+        map.getUiSettings().setMapToolbarEnabled(false);
+        load();
     }
 
-    private void loadTripPoints() {
-        String vehicleId = getIntent().getStringExtra(EXTRA_VEHICLE_ID);
-        String fromIso = getIntent().getStringExtra(EXTRA_FROM_ISO);
-        String toIso = getIntent().getStringExtra(EXTRA_TO_ISO);
-
+    private void load() {
         if (vehicleId == null || fromIso == null || toIso == null) {
-            showLoadError("Missing trip data");
+            banner.showError(R.string.st_trip_missing, null);
             return;
         }
-
-        progressTripDetail.setVisibility(View.VISIBLE);
-
-        // See MAX_TRIP_HISTORY_POINTS above for why this isn't just 500.
+        progress.setVisibility(View.VISIBLE);
         trackingApi.getTrackingHistory(vehicleId, fromIso, toIso, MAX_TRIP_HISTORY_POINTS).enqueue(new Callback<ResponseBody>() {
             @Override
             public void onResponse(@NonNull Call<ResponseBody> call, @NonNull Response<ResponseBody> response) {
-                progressTripDetail.setVisibility(View.GONE);
-                try (ResponseBody body = response.body()) {
-                    if (response.isSuccessful() && body != null) {
-                        points = parseList(body.string(), TrackingPoint.class);
-                        Collections.sort(points, Comparator.comparing(TrackingPoint::getEventTime));
-                        if (!points.isEmpty()) {
-                            if (tvJourneyTimeRange != null) tvJourneyTimeRange.setOnClickListener(null); // clear any previous retry state
-                            drawFullRoute();
-                            resolveEndpointAddresses();
-                            computeAndShowIdleCount();
-                            seekPlayback.setMax(Math.max(points.size() - 1, 1));
-                            currentIndex = 0;
-                            updatePlaybackPosition(0);
-                        } else {
-                            showLoadError("No tracking points found for this trip");
-                        }
-                    } else {
-                        showLoadError("Could not load trip data (code " + response.code() + ")");
-                    }
-                } catch (Exception e) {
-                    Log.e("TripDetailActivity", "loadTripPoints parse error", e);
-                    showLoadError("Something went wrong loading this trip");
+                if (isFinishing() || isDestroyed()) {
+                    ApiErrors.close(response);
+                    return;
                 }
+                progress.setVisibility(View.GONE);
+                if (!response.isSuccessful()) {
+                    if (response.code() == 401) {
+                        ApiErrors.close(response);
+                        banner.showError(R.string.st_error_session_expired, null);
+                    } else {
+                        banner.showError(ApiErrors.read(response, getString(R.string.st_trip_load_failed)).message, () -> load());
+                    }
+                    return;
+                }
+                List<TrackingPoint> loaded = null;
+                try (ResponseBody body = response.body()) {
+                    if (body != null) loaded = ApiJson.list(body.string(), TrackingPoint.class);
+                } catch (Exception ignored) {
+                    loaded = null;
+                }
+                if (loaded == null) {
+                    banner.showError(R.string.st_trip_load_failed, () -> load());
+                    return;
+                }
+                show(loaded);
             }
 
             @Override
             public void onFailure(@NonNull Call<ResponseBody> call, @NonNull Throwable t) {
-                progressTripDetail.setVisibility(View.GONE);
-                showLoadError("Network error — check your connection");
+                if (isFinishing() || isDestroyed()) return;
+                progress.setVisibility(View.GONE);
+                banner.showError(R.string.st_error_network, () -> load());
             }
         });
     }
 
-    /**
-     * Reuses the existing readout TextView for error messages, adding a real
-     * tap-to-retry action -- previously these were dead-end messages with no
-     * way to recover short of leaving and re-entering the screen.
-     */
-    private void showLoadError(String message) {
-        if (tvJourneyTimeRange == null) return;
-        tvJourneyTimeRange.setText(message + " — tap to retry");
-        tvJourneyTimeRange.setOnClickListener(v -> {
-            tvJourneyTimeRange.setOnClickListener(null);
-            loadTripPoints();
+    private void show(List<TrackingPoint> loaded) {
+        points.clear();
+        for (TrackingPoint p : loaded) {
+            if (p != null && TimeText.parse(p.getEventTime()) != null && valid(p.getLatitude(), p.getLongitude())) points.add(p);
+        }
+        Collections.sort(points, (a, b) -> TimeText.parse(a.getEventTime()).compareTo(TimeText.parse(b.getEventTime())));
+        if (points.isEmpty()) {
+            banner.showInfo(getString(R.string.st_trip_no_points), null, null);
+            return;
+        }
+        route.clear();
+        for (TrackingPoint p : points) route.add(new LatLng(p.getLatitude(), p.getLongitude()));
+        drawRoute();
+        resolveEnds();
+        countStationary();
+        seek.setMax(Math.max(points.size() - 1, 1));
+        seek.setEnabled(true);
+        btnPlay.setEnabled(true);
+        speedCard.setVisibility(View.VISIBLE);
+        currentIndex = 0;
+        showPosition(0);
+    }
+
+    private void drawRoute() {
+        int navy = ContextCompat.getColor(this, R.color.st_navy);
+        map.addPolyline(new PolylineOptions().addAll(route).width(10f).color(0x33021F4A).geodesic(true));
+        traveledPolyline = map.addPolyline(new PolylineOptions().width(10f).color(navy).geodesic(true));
+        LatLng start = route.get(0);
+        LatLng end = route.get(route.size() - 1);
+        map.addMarker(new MarkerOptions().position(start).icon(dot(R.color.st_tone_green_dot))
+                .anchor(0.5f, 0.5f).title(getString(R.string.st_trip_start_marker)));
+        map.addMarker(new MarkerOptions().position(end).icon(dot(R.color.st_tone_red_dot))
+                .anchor(0.5f, 0.5f).title(getString(R.string.st_trip_end_marker)));
+        playbackMarker = map.addMarker(new MarkerOptions().position(start).icon(carIcon())
+                .anchor(0.5f, 0.5f).flat(true).zIndex(2f));
+        LatLngBounds.Builder bounds = new LatLngBounds.Builder();
+        for (LatLng p : route) bounds.include(p);
+        try {
+            map.moveCamera(CameraUpdateFactory.newLatLngBounds(bounds.build(), Math.round(48 * getResources().getDisplayMetrics().density)));
+        } catch (Exception e) {
+            map.moveCamera(CameraUpdateFactory.newLatLngZoom(start, 14f));
+        }
+    }
+
+    /** A white-ringed dot, as in the design. */
+    private BitmapDescriptor dot(@ColorRes int color) {
+        int size = Math.round(20 * getResources().getDisplayMetrics().density);
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        paint.setColor(0xFFFFFFFF);
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f, paint);
+        paint.setColor(ContextCompat.getColor(this, color));
+        canvas.drawCircle(size / 2f, size / 2f, size / 2f - size * 0.18f, paint);
+        return BitmapDescriptorFactory.fromBitmap(bitmap);
+    }
+
+    /** The car marker as a bitmap (a raw resource id breaks on some devices). */
+    private BitmapDescriptor carIcon() {
+        Drawable drawable = ContextCompat.getDrawable(this, R.drawable.ic_car_marker);
+        if (drawable == null) return BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE);
+        int size = Math.round(36 * getResources().getDisplayMetrics().density);
+        Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        drawable.setBounds(0, 0, size, size);
+        drawable.draw(canvas);
+        return BitmapDescriptorFactory.fromBitmap(bitmap);
+    }
+
+    private void resolveEnds() {
+        TrackingPoint first = points.get(0);
+        TrackingPoint last = points.get(points.size() - 1);
+        tvStartTime.setText(TimeText.clock(first.getEventTime()));
+        tvEndTime.setText(TimeText.clock(last.getEventTime()));
+        AddressResolver.resolveCached(this, first.getLatitude(), first.getLongitude(), a -> {
+            if (isDestroyed()) return;
+            tvStartAddress.setText(a);
+            tripStart.setContentDescription(getString(R.string.st_trip_start, tvStartTime.getText(), a));
+        });
+        AddressResolver.resolveCached(this, last.getLatitude(), last.getLongitude(), a -> {
+            if (isDestroyed()) return;
+            tvEndAddress.setText(a);
+            tripEnd.setContentDescription(getString(R.string.st_trip_end, tvEndTime.getText(), a));
         });
     }
 
-    private void drawFullRoute() {
-        PolylineOptions options = new PolylineOptions().width(6f).color(0x331877F2).geodesic(true);
-        LatLngBounds.Builder boundsBuilder = new LatLngBounds.Builder();
+    /**
+     * Stops (stationary for at least a minute) and total time stationary, from the points. The tracker
+     * data has no ignition flag per point, so a stop and idling with the engine on look the same here.
+     */
+    private void countStationary() {
+        int stops = 0;
+        long stationaryMs = 0;
+        Instant since = null;
+        boolean counted = false;
         for (TrackingPoint p : points) {
-            LatLng pos = new LatLng(p.getLatitude(), p.getLongitude());
-            options.add(pos);
-            boundsBuilder.include(pos);
-        }
-        fullRoutePolyline = mMap.addPolyline(options);
-
-        traveledPolyline = mMap.addPolyline(new PolylineOptions().width(8f).color(0xFF1877F2).geodesic(true));
-
-        LatLng start = new LatLng(points.get(0).getLatitude(), points.get(0).getLongitude());
-        LatLng end = new LatLng(points.get(points.size() - 1).getLatitude(), points.get(points.size() - 1).getLongitude());
-
-        // Static markers showing where the trip began and ended, distinct from the
-        // moving car marker below (which shows the CURRENT playback position).
-        mMap.addMarker(new MarkerOptions()
-                .position(start)
-                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_GREEN))
-                .title("Trip start")
-                .anchor(0.5f, 1f));
-
-        mMap.addMarker(new MarkerOptions()
-                .position(end)
-                .icon(BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_RED))
-                .title("Trip end")
-                .anchor(0.5f, 1f));
-
-        playbackMarker = mMap.addMarker(new MarkerOptions()
-                .position(start)
-                .icon(loadCarIcon())
-                .anchor(0.5f, 0.5f)
-                .flat(true));
-
-        try {
-            mMap.animateCamera(CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 80));
-        } catch (Exception e) {
-            mMap.animateCamera(CameraUpdateFactory.newLatLngZoom(start, 14f));
-        }
-    }
-
-    /**
-     * Loads res/drawable/ic_car_marker.xml as a bitmap, same pattern (and same fix)
-     * used in VehicleTrailRenderer for the live map earlier tonight -- raw vector
-     * resource IDs handed straight to BitmapDescriptorFactory.fromResource() caused
-     * a silent exception on some devices that quietly broke unrelated UI updates.
-     * Converting to a bitmap explicitly avoids that. Falls back to a default marker
-     * if the drawable isn't found, rather than crashing.
-     */
-    private BitmapDescriptor loadCarIcon() {
-        try {
-            int resId = getResources().getIdentifier("ic_car_marker", "drawable", getPackageName());
-            if (resId != 0) {
-                Drawable drawable = ContextCompat.getDrawable(this, resId);
-                int width = 80, height = 80;
-                Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
-                Canvas canvas = new Canvas(bitmap);
-                drawable.setBounds(0, 0, width, height);
-                drawable.draw(canvas);
-                return BitmapDescriptorFactory.fromBitmap(bitmap);
+            Instant t = TimeText.parse(p.getEventTime());
+            if (t == null) continue;
+            if (p.getSpeed() <= STATIONARY_KMH) {
+                if (since == null) {
+                    since = t;
+                    counted = false;
+                } else if (!counted && t.toEpochMilli() - since.toEpochMilli() >= STATIONARY_MIN_MS) {
+                    stops++;
+                    counted = true;
+                }
+            } else {
+                if (since != null && counted) stationaryMs += t.toEpochMilli() - since.toEpochMilli();
+                since = null;
+                counted = false;
             }
-        } catch (Exception e) {
-            Log.w("TripDetailActivity", "ic_car_marker not found, falling back to default marker", e);
         }
-        return BitmapDescriptorFactory.defaultMarker(BitmapDescriptorFactory.HUE_AZURE);
+        if (since != null && counted) {
+            Instant lastT = TimeText.parse(points.get(points.size() - 1).getEventTime());
+            if (lastT != null) stationaryMs += lastT.toEpochMilli() - since.toEpochMilli();
+        }
+        stopsTile.value(Figures.count(stops), null);
+        idleTile.value(Figures.hoursMinutes(this, stationaryMs / 60000.0), null);
     }
 
-    /**
-     * TrackingPoint has no heading field (never needed for the original live-trail
-     * feature), so rotation here is approximated from the bearing between this
-     * point and the next one -- accurate enough for a car icon to visibly turn
-     * along the actual route during playback.
-     */
+    // -------------------------------------------------------------------------------- playback
+
+    private void play() {
+        if (points.isEmpty()) return;
+        if (currentIndex >= points.size() - 1) currentIndex = 0;
+        playing = true;
+        btnPlay.setImageResource(R.drawable.ic_st_pause);
+        btnPlay.setContentDescription(getString(R.string.st_trip_pause));
+        playbackHandler.removeCallbacks(tick);
+        playbackHandler.postDelayed(tick, PLAYBACK_INTERVAL_MS);
+    }
+
+    private void pause() {
+        playing = false;
+        btnPlay.setImageResource(R.drawable.ic_st_play);
+        btnPlay.setContentDescription(getString(R.string.st_trip_play));
+        playbackHandler.removeCallbacks(tick);
+    }
+
+    private void showPosition(int index) {
+        if (points.isEmpty() || index < 0 || index >= points.size()) return;
+        TrackingPoint p = points.get(index);
+        if (playbackMarker != null) {
+            playbackMarker.setPosition(route.get(index));
+            playbackMarker.setRotation(bearingToNext(index));
+        }
+        // A view of the existing list, not a copy per tick.
+        if (traveledPolyline != null) traveledPolyline.setPoints(route.subList(0, index + 1));
+        String speed = Figures.speed(p.getSpeed());
+        String time = TimeText.clock(p.getEventTime());
+        tvSpeed.setText(speed);
+        tvSpeedTime.setText(time);
+        speedCard.setContentDescription(getString(R.string.st_trip_at, speed, time));
+        programmaticSeek = true;
+        seek.setProgress(index);
+        programmaticSeek = false;
+    }
+
+    /** Points carry no heading, so the car turns toward the next point. */
     private float bearingToNext(int index) {
-        if (index >= points.size() - 1) return 0f;
+        if (index >= points.size() - 1) return playbackMarker != null ? playbackMarker.getRotation() : 0f;
         TrackingPoint from = points.get(index);
         TrackingPoint to = points.get(index + 1);
-
         double lat1 = Math.toRadians(from.getLatitude());
         double lat2 = Math.toRadians(to.getLatitude());
         double dLon = Math.toRadians(to.getLongitude() - from.getLongitude());
-
         double y = Math.sin(dLon) * Math.cos(lat2);
         double x = Math.cos(lat1) * Math.sin(lat2) - Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
-        double bearing = Math.toDegrees(Math.atan2(y, x));
-        return (float) ((bearing + 360) % 360);
+        return (float) ((Math.toDegrees(Math.atan2(y, x)) + 360) % 360);
     }
 
-    private void resolveEndpointAddresses() {
-        TrackingPoint first = points.get(0);
-        TrackingPoint last = points.get(points.size() - 1);
-
-        addressResolver.resolveAddress(first.getLatitude(), first.getLongitude(),
-                address -> tvDetailStartAddress.setText(address));
-        addressResolver.resolveAddress(last.getLatitude(), last.getLongitude(),
-                address -> tvDetailEndAddress.setText(address));
-
-        // NEW: real start/end times next to each address, matching the
-        // reference. Same eventTime data already used for the seek readout.
-        if (tvDetailStartTime != null) tvDetailStartTime.setText(formatTime(first.getEventTime()));
-        if (tvDetailEndTime != null) tvDetailEndTime.setText(formatTime(last.getEventTime()));
+    private static boolean valid(double lat, double lng) {
+        return !(lat == 0 && lng == 0) && lat >= -90 && lat <= 90 && lng >= -180 && lng <= 180;
     }
 
-    // "Idle Count" -- a client-side estimate from real GPS points (sustained
-    // near-zero speed), NOT the same thing as the report-level "stopCount"
-    // field elsewhere in this app. TripSummary (the per-trip model) has no
-    // stop or idle field at all -- confirmed by reading the actual model
-    // file -- so this is computed here rather than sourced from a backend
-    // value that doesn't exist at this granularity. Named "Idle" rather
-    // than "Stops": that's what this actually detects, the vehicle not
-    // moving. There's no way to distinguish idling (engine running,
-    // stationary) from a genuine parked stop, since no ignition field
-    // exists anywhere in the GpsTracking data. Deliberately simple (a
-    // threshold and a minimum duration, no smoothing/filtering).
-    private static final double IDLE_SPEED_THRESHOLD_KMH = 3.0;
-    private static final long IDLE_MIN_DURATION_MS = 60_000;
-
-    private void computeAndShowIdleCount() {
-        if (tvStatIdleCount == null) return;
-        int idleCount = 0;
-        Long stationarySinceMs = null;
-        boolean currentIdleCounted = false;
-
-        for (TrackingPoint p : points) {
-            long t = parseIsoToMillis(p.getEventTime());
-            boolean stationary = p.getSpeed() <= IDLE_SPEED_THRESHOLD_KMH;
-
-            if (stationary) {
-                if (stationarySinceMs == null) {
-                    stationarySinceMs = t;
-                    currentIdleCounted = false;
-                } else if (!currentIdleCounted && t - stationarySinceMs >= IDLE_MIN_DURATION_MS) {
-                    // Counted once per continuous stationary period, no
-                    // matter how much longer it goes on afterward.
-                    idleCount++;
-                    currentIdleCounted = true;
-                }
-            } else {
-                stationarySinceMs = null;
-                currentIdleCounted = false;
-            }
-        }
-
-        tvStatIdleCount.setText(String.valueOf(idleCount));
-    }
-
-    private long parseIsoToMillis(String isoUtc) {
-        if (isoUtc == null) return 0L;
-        try {
-            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
-            Date date = parser.parse(isoUtc.length() > 19 ? isoUtc.substring(0, 20) : isoUtc);
-            return date != null ? date.getTime() : 0L;
-        } catch (ParseException e) {
-            return 0L;
-        }
-    }
-
-    private void togglePlayback() {
-        if (isPlaying) {
-            pausePlayback();
-        } else {
-            startPlayback();
-        }
-    }
-
-    private void startPlayback() {
-        if (points.isEmpty()) return;
-        if (currentIndex >= points.size() - 1) currentIndex = 0;   // restart from beginning if at the end
-
-        isPlaying = true;
-        btnPlayPause.setImageResource(android.R.drawable.ic_media_pause);
-
-        playbackRunnable = new Runnable() {
-            @Override
-            public void run() {
-                if (currentIndex >= points.size() - 1) {
-                    pausePlayback();
-                    return;
-                }
-                int step = SPEED_MULTIPLIERS[speedMultiplierIndex];
-                currentIndex = Math.min(currentIndex + step, points.size() - 1);
-                updatePlaybackPosition(currentIndex);
-                playbackHandler.postDelayed(this, PLAYBACK_INTERVAL_MS);
-            }
-        };
-        playbackHandler.postDelayed(playbackRunnable, PLAYBACK_INTERVAL_MS);
-    }
-
-    private void pausePlayback() {
-        isPlaying = false;
-        btnPlayPause.setImageResource(android.R.drawable.ic_media_play);
-        if (playbackRunnable != null) playbackHandler.removeCallbacks(playbackRunnable);
-    }
-
-    private void updatePlaybackPosition(int index) {
-        if (points.isEmpty() || index < 0 || index >= points.size()) return;
-
-        TrackingPoint p = points.get(index);
-        LatLng pos = new LatLng(p.getLatitude(), p.getLongitude());
-
-        if (playbackMarker != null) {
-            playbackMarker.setPosition(pos);
-            playbackMarker.setRotation(bearingToNext(index));
-        }
-
-        if (traveledPolyline != null) {
-            List<LatLng> traveled = new ArrayList<>();
-            for (int i = 0; i <= index; i++) {
-                traveled.add(new LatLng(points.get(i).getLatitude(), points.get(i).getLongitude()));
-            }
-            traveledPolyline.setPoints(traveled);
-        }
-
-        if (tvSpeedometerValue != null) tvSpeedometerValue.setText(String.valueOf((int) p.getSpeed()));
-        if (tvSpeedometerTime != null) tvSpeedometerTime.setText(formatTime(p.getEventTime()));
-
-        programmaticSeekUpdate = true;
-        seekPlayback.setProgress(index);
-        programmaticSeekUpdate = false;
-    }
-
-    private String formatTime(String isoUtc) {
-        if (isoUtc == null) return "--:--";
-        try {
-            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
-            Date date = parser.parse(isoUtc.length() > 19 ? isoUtc.substring(0, 20) : isoUtc);
-            SimpleDateFormat display = new SimpleDateFormat("hh:mm:ss a", Locale.getDefault());
-            display.setTimeZone(TimeZone.getDefault());
-            return date != null ? display.format(date) : isoUtc;
-        } catch (ParseException e) {
-            return isoUtc;
-        }
-    }
-
-    private String formatDate(String isoUtc) {
-        if (isoUtc == null) return "";
-        try {
-            SimpleDateFormat parser = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.US);
-            parser.setTimeZone(TimeZone.getTimeZone("UTC"));
-            Date date = parser.parse(isoUtc.length() > 19 ? isoUtc.substring(0, 20) : isoUtc);
-            SimpleDateFormat display = new SimpleDateFormat("EEE, dd MMM yyyy", Locale.getDefault());
-            display.setTimeZone(TimeZone.getDefault());
-            return date != null ? display.format(date) : "";
-        } catch (ParseException e) {
-            return "";
-        }
-    }
-
-    private String formatDuration(double totalMinutes) {
-        int hours = (int) (totalMinutes / 60);
-        int minutes = (int) (totalMinutes % 60);
-        if (hours > 0) return hours + "h " + minutes + "m";
-        return minutes + "m";
-    }
-
-    private <T> List<T> parseList(String json, Class<T> clazz) {
-        List<T> list = new ArrayList<>();
-        if (json == null || json.trim().isEmpty()) return list;
-        Gson gson = new Gson();
-        try {
-            JsonObject root = gson.fromJson(json, JsonObject.class);
-            if (root != null && root.has("data") && root.get("data").isJsonArray()) {
-                list = gson.fromJson(root.getAsJsonArray("data"), TypeToken.getParameterized(List.class, clazz).getType());
-            }
-        } catch (Exception e) {
-            Log.e("TripDetailActivity", "parseList error", e);
-        }
-        return list;
+    @Override
+    protected void onPause() {
+        super.onPause();
+        pause();
     }
 
     @Override
     protected void onDestroy() {
         super.onDestroy();
-        if (playbackRunnable != null) playbackHandler.removeCallbacks(playbackRunnable);
+        playbackHandler.removeCallbacks(tick);
     }
 }

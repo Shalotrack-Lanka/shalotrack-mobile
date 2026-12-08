@@ -275,6 +275,7 @@ public class VehicleSharingActivity extends AppCompatActivity {
                 Intent intent = new Intent(this, SharedVehicleMapActivity.class);
                 intent.putExtra(SharedVehicleMapActivity.EXTRA_VEHICLE_ID, share.getVehicleId());
                 intent.putExtra(SharedVehicleMapActivity.EXTRA_VEHICLE_TITLE, makeModel(share));
+                intent.putExtra(SharedVehicleMapActivity.EXTRA_VEHICLE_PLATE, share.getVehicleNumber());
                 intent.putExtra(SharedVehicleMapActivity.EXTRA_OWNER_NAME, owner);
                 startActivity(intent);
             });

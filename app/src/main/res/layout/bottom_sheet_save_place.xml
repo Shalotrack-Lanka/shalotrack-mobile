@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Save a place: where the chosen vehicle is now (from its tracker), and a name. Errors stay in the sheet. -->
+<!-- Save a place: where the chosen vehicle is now (from its tracker), and a name. Frequent places reuses it
+     for "Name it" with a spot it already knows, and then hides the vehicle field. Errors stay in the sheet. -->
 <androidx.core.widget.NestedScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     xmlns:tools="http://schemas.android.com/tools"
@@ -23,6 +24,7 @@
             android:importantForAccessibility="no" />
 
         <TextView
+            android:id="@+id/tvSavePlaceTitle"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="20dp"
@@ -31,6 +33,7 @@
             android:textAppearance="@style/TextAppearance.ST.Title" />
 
         <TextView
+            android:id="@+id/tvSavePlaceBody"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"

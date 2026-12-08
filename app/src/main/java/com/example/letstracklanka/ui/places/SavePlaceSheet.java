@@ -4,6 +4,7 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;
+import android.widget.TextView;
 
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
@@ -38,6 +39,9 @@ import retrofit2.Response;
  * "Save a place": where the chosen vehicle is right now, read from its tracker (api/CurrentLocations),
  * never the phone's GPS. The position is fetched when the vehicle is chosen and shown before saving, so
  * the customer sees what they are naming.
+ *
+ * Frequent places opens the same sheet with {@link #showAt} for "Name it": the spot is already known (the
+ * centre of a vehicle's trip ends), so the vehicle field is hidden and only the name is asked for.
  */
 final class SavePlaceSheet {
 
@@ -93,6 +97,26 @@ final class SavePlaceSheet {
         SavePlaceSheet s = new SavePlaceSheet(activity, listener);
         s.sheet.show();
         s.vehicleField.load(null);
+    }
+
+    /** Name a spot that is already known. {@code where} is the address shown above the name, if there is one. */
+    static void showAt(@NonNull Activity activity, double lat, double lng, @Nullable String where,
+                       @NonNull Listener listener) {
+        if (!valid(lat, lng)) return;
+        SavePlaceSheet s = new SavePlaceSheet(activity, listener);
+        View root = s.sheet.findViewById(R.id.stVehicleField);
+        if (root != null) root.setVisibility(View.GONE);
+        TextView title = s.sheet.findViewById(R.id.tvSavePlaceTitle);
+        TextView body = s.sheet.findViewById(R.id.tvSavePlaceBody);
+        if (title != null) title.setText(R.string.st_place_name_it_title);
+        if (body != null) body.setText(R.string.st_place_name_it_body);
+        s.fix = new double[]{lat, lng};
+        s.btnSave.setEnabled(true);
+        if (where != null && !where.trim().isEmpty()) {
+            s.banner.showInfo(activity.getString(R.string.st_place_name_it_at, where), null, null);
+        }
+        s.sheet.show();
+        s.etName.requestFocus();
     }
 
     private void locate(@Nullable DashboardVehicle vehicle) {

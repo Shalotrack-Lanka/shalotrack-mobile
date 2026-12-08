@@ -1,84 +1,50 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- NEW: KM Report daily breakdown row. Same rounded-card convention as
-     item_stop_report.xml/item_alert.xml so this reads as part of the same
-     app rather than a bolted-on one-off. -->
+<!-- One day in the Distance report: the day, trips and engine-on time, kilometres on the right. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:layout_marginHorizontal="0dp"
-    android:layout_marginVertical="4dp"
-    android:background="@drawable/bg_stat_card"
-    android:paddingHorizontal="14dp"
-    android:paddingVertical="12dp">
+    android:focusable="true"
+    android:gravity="center_vertical"
+    android:minHeight="@dimen/st_row_height"
+    android:orientation="horizontal"
+    android:paddingStart="14dp"
+    android:paddingTop="10dp"
+    android:paddingEnd="14dp"
+    android:paddingBottom="10dp">
 
     <LinearLayout
-        android:layout_width="match_parent"
+        android:layout_width="0dp"
         android:layout_height="wrap_content"
-        android:orientation="horizontal"
-        android:gravity="center_vertical">
+        android:layout_weight="1"
+        android:importantForAccessibility="noHideDescendants"
+        android:orientation="vertical">
 
         <TextView
             android:id="@+id/tvKmDayDate"
-            android:layout_width="0dp"
-            android:layout_weight="1"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="Mon, 1 Sep 2026"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:textColor="@color/text_primary" />
+            android:textAppearance="@style/TextAppearance.ST.BodyStrong"
+            tools:text="Wed 26 Nov" />
 
         <TextView
-            android:id="@+id/tvKmDayDistance"
-            android:layout_width="wrap_content"
+            android:id="@+id/tvKmDayDetail"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:text="0.0 km"
-            android:textSize="14sp"
-            android:textStyle="bold"
-            android:textColor="@color/brand_accent" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="6dp"
-        android:orientation="horizontal">
-
-        <TextView
-            android:id="@+id/tvKmDayTrips"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="wrap_content"
-            android:text="0 trips"
-            android:textSize="12sp"
-            android:textColor="@color/text_secondary" />
-
-        <TextView
-            android:id="@+id/tvKmDayStops"
-            android:layout_width="0dp"
-            android:layout_weight="1"
-            android:layout_height="wrap_content"
-            android:text="0 stops"
-            android:textSize="12sp"
-            android:textColor="@color/text_secondary" />
+            android:layout_marginTop="2dp"
+            android:fontFeatureSettings="tnum"
+            android:textAppearance="@style/TextAppearance.ST.Caption"
+            tools:text="4 trips · engine on 1 h 32 m" />
     </LinearLayout>
 
     <TextView
-        android:id="@+id/tvKmDaySpeed"
-        android:layout_width="match_parent"
+        android:id="@+id/tvKmDayDistance"
+        android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:layout_marginTop="3dp"
-        android:text="Avg 0 km/h · Max 0 km/h"
-        android:textSize="12sp"
-        android:textColor="@color/text_muted" />
-
-    <TextView
-        android:id="@+id/tvKmDayIgnitionOn"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="2dp"
-        android:text="0m ignition on"
-        android:textSize="12sp"
-        android:textColor="@color/text_muted" />
-
+        android:layout_marginStart="12dp"
+        android:importantForAccessibility="no"
+        android:textAppearance="@style/TextAppearance.ST.NumberSmall"
+        android:textColor="@color/st_navy"
+        android:textSize="17sp"
+        tools:text="48.2 km" />
 </LinearLayout>

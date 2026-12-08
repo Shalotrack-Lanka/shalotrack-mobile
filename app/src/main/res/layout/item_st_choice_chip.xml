@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A multi-choice chip added from code (compare vehicles): navy with a tick when chosen. -->
+<TextView xmlns:android="http://schemas.android.com/apk/res/android"
+    style="@style/Widget.ST.FilterChip"
+    android:layout_width="wrap_content"
+    android:drawablePadding="6dp" />
