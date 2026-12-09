@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Quiet card: canvas grey with the card line (the SOS countdown after "Don't call"). -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/st_canvas" />
+    <stroke android:width="1dp" android:color="@color/st_line" />
+    <corners android:radius="@dimen/st_radius_card" />
+</shape>
