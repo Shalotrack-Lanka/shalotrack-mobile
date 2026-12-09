@@ -1,7 +1,5 @@
 package com.example.letstracklanka.services;
 
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Build;
@@ -15,6 +13,7 @@ import com.example.letstracklanka.data.model.RegisterFcmTokenRequest;
 import com.example.letstracklanka.data.remote.ApiClient;
 import com.example.letstracklanka.data.remote.ApiService;
 import com.example.letstracklanka.ui.main.AlertsActivity;
+import com.example.letstracklanka.utils.SosAlert;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
 
@@ -33,11 +32,14 @@ import retrofit2.Response;
  * when the app is in the FOREGROUND, at which point Android does nothing
  * automatically and we have to build and show the notification ourselves --
  * which is exactly what this does below.
+ *
+ * SOS pushes (data type "sos") are drawn on their own channel and open the vehicle on Home, the same as the
+ * notification Android draws for them in the background (boards "Device SOS"). See AppNotifications.
  */
 public class ShaloTrackFirebaseMessagingService extends FirebaseMessagingService {
 
     private static final String TAG = "ShaloTrackFCM";
-    private static final String CHANNEL_ID = "shalotrack_alerts";
+    private static final String CHANNEL_ID = AppNotifications.CHANNEL_ALERTS;
 
     @Override
     public void onNewToken(@NonNull String token) {
@@ -60,6 +62,12 @@ public class ShaloTrackFirebaseMessagingService extends FirebaseMessagingService
             if (remoteMessage.getNotification().getBody() != null) {
                 body = remoteMessage.getNotification().getBody();
             }
+        }
+
+        SosAlert sos = SosAlert.from(remoteMessage.getData(), java.time.Instant.now());
+        if (sos != null) {
+            AppNotifications.showSos(this, sos, title, body);
+            return;
         }
 
         showNotification(title, body);
@@ -110,16 +118,7 @@ public class ShaloTrackFirebaseMessagingService extends FirebaseMessagingService
     }
 
     private void createNotificationChannelIfNeeded() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(
-                    CHANNEL_ID,
-                    "ShaloTrack Alerts",
-                    NotificationManager.IMPORTANCE_HIGH
-            );
-            channel.setDescription("Ignition, overspeed, power, and battery alerts for your vehicle");
-            NotificationManager manager = getSystemService(NotificationManager.class);
-            if (manager != null) manager.createNotificationChannel(channel);
-        }
+        AppNotifications.createChannels(this);
     }
 
     private void registerToken(String token) {

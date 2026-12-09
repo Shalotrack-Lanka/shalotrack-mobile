@@ -333,5 +333,5 @@
     <string name="st_push_sos_note">SOS always sends a push. Geofence and idling alerts have their own switches.</string>
     <string name="st_push_sos_note_no_idle">SOS always sends a push. Geofence alerts have their own switches.</string>
     <string name="st_alert_settings_tracker_limits">This tracker runs on its own battery and isn’t wired to the vehicle, so idling, ignition and power-cut alerts aren’t available for it.</string>
-    <string name="st_health_battery_tracker">This tracker runs on its own battery. It doesn’t report its battery level, mobile signal, vehicle power or ignition.</string>
+    <string name="st_health_battery_tracker">This tracker runs on its own battery and isn’t wired to the vehicle, so there’s no ignition or vehicle power to show.</string>
 </resources>

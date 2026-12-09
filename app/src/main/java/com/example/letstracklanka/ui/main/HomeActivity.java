@@ -6,7 +6,11 @@ import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.drawable.Drawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -58,10 +62,13 @@ import com.example.letstracklanka.utils.ApiJson;
 import com.example.letstracklanka.utils.Capabilities;
 import com.example.letstracklanka.utils.CustomerSession;
 import com.example.letstracklanka.utils.SecureScreen;
+import com.example.letstracklanka.utils.SosAlert;
 import com.google.android.gms.maps.CameraUpdateFactory;
 import com.google.android.gms.maps.GoogleMap;
 import com.google.android.gms.maps.OnMapReadyCallback;
 import com.google.android.gms.maps.SupportMapFragment;
+import com.google.android.gms.maps.model.BitmapDescriptor;
+import com.google.android.gms.maps.model.BitmapDescriptorFactory;
 import com.google.android.gms.maps.model.LatLng;
 import com.google.android.gms.maps.model.LatLngBounds;
 import com.google.android.gms.maps.model.MapStyleOptions;
@@ -78,6 +85,7 @@ import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
 import com.google.gson.reflect.TypeToken;
 
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -116,6 +124,9 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
     private static final String MAP_PREFS_NAME = "ShaloTrackMapPrefs";
     private static final String MAP_TYPE_PREF_KEY = "selected_map_type";
     private static final long SOS_HOLD_DURATION_MS = 3000;
+    private static final String STATE_SOS = "home_sos";
+    /** VehicleTrailRenderer's followed-vehicle marker, in px; the SOS ring sits just outside it. */
+    private static final int FOLLOWED_MARKER_PX = 80;
 
     private ApiService api;
     private ShaloTrackApi trackingApi;
@@ -145,6 +156,21 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
     private TextView tvFleetCount, tvCountMoving, tvCountStopped, tvCountOffline;
     private TextView tvSelPlate, tvSelModel, tvSelStatus, tvSelSpeed, tvSelSpeedUnit, tvSelAddress, tvSelUpdated;
     private TextView tvFactIgnition, tvFactBattery, tvFactSignal;
+    // False while the followed tracker is offline: its last ignition, battery and signal would read as current.
+    private boolean factsLive = true;
+
+    // SOS opened from a notification (boards "Device SOS"). pendingSos waits for the dashboard; activeSos is the
+    // banner on screen. Both only ever apply to a vehicle in this customer's own dashboard list.
+    @Nullable private SosAlert pendingSos;
+    @Nullable private SosAlert activeSos;
+    @Nullable private Marker sosRing;
+    private View sosBanner;
+    private TextView tvSosBannerTitle, tvSosBannerWhen;
+    private MaterialButton btnDirections, btnShareLocation, btnTrips;
+    // Share's own (primary) look, put back when the SOS banner goes.
+    private ColorStateList shareBackground, shareText, shareIconTint, shareStroke;
+    @Nullable private Drawable shareIcon;
+    private int shareStrokeWidth;
     private RecyclerView recyclerOthers;
     private VehicleListAdapter othersAdapter;
     private BottomSheetBehavior<NestedScrollView> sheet;
@@ -183,6 +209,7 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
         @Override
         public void run() {
             renderUpdatedAgo();
+            renderSos();
             handler.postDelayed(this, 10_000);
         }
     };
@@ -205,6 +232,7 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
 
         bindViews();
         BottomNav.bind(this, BottomNav.Tab.MAP);
+        if (savedInstanceState != null) pendingSos = restoreSos(savedInstanceState.getBundle(STATE_SOS));
 
         SupportMapFragment mapFragment = (SupportMapFragment) getSupportFragmentManager().findFragmentById(R.id.map);
         if (mapFragment != null) mapFragment.getMapAsync(this);
@@ -235,6 +263,28 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
     protected void onStop() {
         super.onStop();
         stopRefreshing();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        // An SOS notification tapped while signed in, handed on by SplashActivity.
+        SosAlert sos = SosAlert.take();
+        if (sos != null) {
+            pendingSos = sos;
+            applyPendingSos();
+        }
+    }
+
+    @Override
+    protected void onSaveInstanceState(@NonNull Bundle outState) {
+        super.onSaveInstanceState(outState);
+        SosAlert sos = activeSos != null ? activeSos : pendingSos;
+        if (sos != null) {
+            Bundle b = new Bundle();
+            for (Map.Entry<String, String> e : sos.toData().entrySet()) b.putString(e.getKey(), e.getValue());
+            outState.putBundle(STATE_SOS, b);
+        }
     }
 
     @Override
@@ -293,6 +343,13 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
         tvFactSignal = findViewById(R.id.tvFactSignal);
         tvOtherVehiclesLabel = findViewById(R.id.tvOtherVehiclesLabel);
 
+        sosBanner = findViewById(R.id.sosBanner);
+        tvSosBannerTitle = findViewById(R.id.tvSosBannerTitle);
+        tvSosBannerWhen = findViewById(R.id.tvSosBannerWhen);
+        findViewById(R.id.btnSosCall119).setOnClickListener(v -> dial119());
+        btnDirections = findViewById(R.id.btnDirections);
+        btnDirections.setOnClickListener(v -> openDirections());
+
         NestedScrollView sheetView = findViewById(R.id.homeSheet);
         sheet = BottomSheetBehavior.from(sheetView);
         sheet.setState(BottomSheetBehavior.STATE_COLLAPSED);
@@ -317,9 +374,16 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
         findViewById(R.id.btnRecenter).setOnClickListener(v -> recenter());
         findViewById(R.id.homeSummary).setOnClickListener(v -> fitAllVehicles());
 
-        MaterialButton btnShare = findViewById(R.id.btnShareLocation);
-        btnShare.setOnClickListener(v -> shareSelectedLocation());
-        findViewById(R.id.btnTrips).setOnClickListener(v -> openTrips());
+        btnShareLocation = findViewById(R.id.btnShareLocation);
+        btnShareLocation.setOnClickListener(v -> shareSelectedLocation());
+        shareBackground = btnShareLocation.getBackgroundTintList();
+        shareText = btnShareLocation.getTextColors();
+        shareIconTint = btnShareLocation.getIconTint();
+        shareIcon = btnShareLocation.getIcon();
+        shareStroke = btnShareLocation.getStrokeColor();
+        shareStrokeWidth = btnShareLocation.getStrokeWidth();
+        btnTrips = findViewById(R.id.btnTrips);
+        btnTrips.setOnClickListener(v -> openTrips());
         findViewById(R.id.btnSos).setOnClickListener(v -> showSosSheet());
         findViewById(R.id.btnVehicleDetails).setOnClickListener(v -> openVehiclePage());
 
@@ -364,6 +428,7 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
         setMapType(savedType);
 
         if (!vehicles.isEmpty()) renderMarkers();
+        if (activeSos != null) updateSosRing();
         if (selected != null) {
             trail.setVehicleTypeForNextMarker(selected.getVehicleType());
             trail.loadInitialTrail(selected.getVehicleId(), () -> { });
@@ -557,11 +622,18 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
         tvOtherVehiclesLabel.setVisibility(hasOthers ? View.VISIBLE : View.GONE);
         recyclerOthers.setVisibility(hasOthers ? View.VISIBLE : View.GONE);
         renderMarkers();
+        applyPendingSos();
     }
 
-    /** The remembered vehicle if it is still in the list, otherwise the best first one to follow. */
+    /**
+     * The SOS vehicle when an SOS notification was tapped, else the remembered vehicle if it is still in the list,
+     * otherwise the best first one to follow.
+     */
     @Nullable
     private DashboardVehicle pickSelected() {
+        if (pendingSos != null) {
+            for (DashboardVehicle v : vehicles) if (pendingSos.isFor(v.getVehicleId())) return v;
+        }
         String remembered = VehicleListActivity.selectedVehicleId(this);
         if (remembered != null) {
             for (DashboardVehicle v : vehicles) if (remembered.equalsIgnoreCase(v.getVehicleId())) return v;
@@ -577,6 +649,7 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     /** Follow another vehicle on this screen (no navigation away). */
     private void selectVehicle(DashboardVehicle v) {
+        if (activeSos != null && !activeSos.isFor(v.getVehicleId())) clearSos();
         boolean switching = selected == null || !v.getVehicleId().equalsIgnoreCase(selected.getVehicleId());
         selected = v;
         VehicleListActivity.rememberSelected(this, v.getVehicleId());
@@ -668,6 +741,7 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
 
     private void applyPosition(LatLng pos, float heading) {
         selectedPosition = pos;
+        if (activeSos != null) updateSosRing();
         if (trail != null && selected != null) {
             trail.updatePosition(pos, heading, Plates.plain(selected.getVehicleNumber()));
         }
@@ -751,15 +825,18 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
     }
 
     /**
-     * How an unknown fact is hidden. A tracker with ignition (V5, TK103) keeps the three-tile layout steady
-     * (INVISIBLE). An LK208 reports no ignition, battery or signal (the API sends signal as null for it), so its
-     * tiles go (GONE) and, with none left, the whole row goes: board "Home: LK208".
+     * How an unknown fact is hidden: it goes (GONE) and the tiles left share the row, so a tracker that sends no
+     * battery (some V5s) or no signal (LK208, TK103: the API sends null) leaves no blank gap (board "Home: battery
+     * not reported").
      */
     private int hiddenFact() {
-        return selected != null && !selected.shows(Capabilities.IGNITION_STATUS) ? View.GONE : View.INVISIBLE;
+        return View.GONE;
     }
 
-    /** The first tile still taking space has no start gap; with every tile gone, the row goes too. */
+    /**
+     * The first tile still taking space has no start gap. With every tile gone, or the tracker offline (its last
+     * ignition, battery and signal would read as current: board "Home: tracker offline"), the row goes.
+     */
     private void layoutFacts() {
         boolean first = true;
         for (TextView t : new TextView[]{tvFactIgnition, tvFactBattery, tvFactSignal}) {
@@ -769,7 +846,7 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
             t.setLayoutParams(lp);
             first = false;
         }
-        ((View) tvFactIgnition.getParent()).setVisibility(first ? View.GONE : View.VISIBLE);
+        ((View) tvFactIgnition.getParent()).setVisibility(first || !factsLive ? View.GONE : View.VISIBLE);
     }
 
     private void tintFact(TextView tv, int colorRes) {
@@ -878,7 +955,8 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
 
         tvFactIgnition.setText(liveIgnition ? R.string.st_fact_ignition_on : R.string.st_fact_ignition_off);
         tintFact(tvFactIgnition, liveIgnition && status.isReporting() ? R.color.st_status_moving : R.color.st_text_3);
-        tvFactIgnition.setVisibility(!v.hasDevice() ? View.INVISIBLE : hasIgnition ? View.VISIBLE : View.GONE);
+        tvFactIgnition.setVisibility(v.hasDevice() && hasIgnition ? View.VISIBLE : View.GONE);
+        factsLive = status.isReporting();
         layoutFacts();
 
         if (!v.hasDevice()) {
@@ -918,6 +996,156 @@ public class HomeActivity extends AppCompatActivity implements OnMapReadyCallbac
             startActivity(Intent.createChooser(send, getString(R.string.st_home_share_location)));
         } catch (Exception e) {
             banner.showError(R.string.st_error_no_share_app, null);
+        }
+    }
+
+    // ════════════════════════════════════════════════════════════
+    // SOS opened from a notification (boards "Device SOS: notification" and "Device SOS: tap opens Home on that
+    // vehicle"): focus the vehicle, red banner with the time and Call 119, Directions as the main button.
+    // ════════════════════════════════════════════════════════════
+
+    @Nullable
+    private static SosAlert restoreSos(@Nullable Bundle b) {
+        if (b == null) return null;
+        Map<String, String> data = new HashMap<>();
+        for (String key : b.keySet()) {
+            String v = b.getString(key);
+            if (v != null) data.put(key, v);
+        }
+        return SosAlert.from(data, Instant.now());
+    }
+
+    /** Once the dashboard is in: focus the SOS vehicle if it is one of this customer's, otherwise drop it. */
+    private void applyPendingSos() {
+        SosAlert sos = pendingSos;
+        if (sos == null || !firstDashboardDone) return;
+        pendingSos = null;
+        if (!sos.isCurrent(Instant.now())) return;
+        DashboardVehicle target = null;
+        for (DashboardVehicle v : vehicles) {
+            if (sos.isFor(v.getVehicleId())) {
+                target = v;
+                break;
+            }
+        }
+        if (target == null) return;   // not on this account (or no longer): never act on it
+        activeSos = sos;
+        selectVehicle(target);         // already followed: just re-centres on it
+        followCamera = true;
+        renderSos();
+    }
+
+    private void renderSos() {
+        SosAlert sos = activeSos;
+        if (sos == null) return;
+        if (selected == null || !sos.isFor(selected.getVehicleId()) || !sos.isCurrent(Instant.now())) {
+            clearSos();
+            return;
+        }
+        String at = sos.triggeredAt.toString();
+        tvSosBannerTitle.setText(sos.fromApp ? R.string.st_home_sos_banner_app : R.string.st_home_sos_banner_device);
+        tvSosBannerWhen.setText(getString(sos.fromApp ? R.string.st_home_sos_banner_when_app : R.string.st_home_sos_banner_when_device,
+                TimeText.clock(at), TimeText.ago(this, at)));
+        sosBanner.setVisibility(View.VISIBLE);
+        btnDirections.setVisibility(View.VISIBLE);
+        btnTrips.setVisibility(View.GONE);
+        styleShareOutlined(true);
+        updateSosRing();
+    }
+
+    private void clearSos() {
+        activeSos = null;
+        sosBanner.setVisibility(View.GONE);
+        btnDirections.setVisibility(View.GONE);
+        btnTrips.setVisibility(View.VISIBLE);
+        styleShareOutlined(false);
+        if (sosRing != null) {
+            sosRing.remove();
+            sosRing = null;
+        }
+    }
+
+    /** While the banner is up Directions is the one primary button, so Share takes the outline look. */
+    private void styleShareOutlined(boolean outlined) {
+        MaterialButton b = btnShareLocation;
+        if (outlined) {
+            b.setBackgroundTintList(ColorStateList.valueOf(ContextCompat.getColor(this, R.color.st_surface)));
+            b.setTextColor(ContextCompat.getColorStateList(this, R.color.st_button_outline_text));
+            b.setIcon(null);
+            b.setStrokeColor(ColorStateList.valueOf(ContextCompat.getColor(this, R.color.st_navy)));
+            b.setStrokeWidth(Math.round(1.5f * getResources().getDisplayMetrics().density));
+        } else {
+            b.setBackgroundTintList(shareBackground);
+            b.setTextColor(shareText);
+            b.setIcon(shareIcon);
+            b.setIconTint(shareIconTint);
+            b.setStrokeColor(shareStroke);
+            b.setStrokeWidth(shareStrokeWidth);
+        }
+    }
+
+    /** A red ring just outside the followed vehicle's marker, so the SOS vehicle stands out on the map. */
+    private void updateSosRing() {
+        SosAlert sos = activeSos;
+        if (map == null || sos == null) return;
+        LatLng pos = selectedPosition != null ? selectedPosition
+                : sos.hasPosition() ? new LatLng(sos.latitude, sos.longitude) : null;
+        if (pos == null) return;
+        if (sosRing == null) {
+            sosRing = map.addMarker(new MarkerOptions()
+                    .position(pos)
+                    .anchor(0.5f, 0.5f)
+                    .zIndex(-1f)   // under the vehicle marker
+                    .icon(sosRingIcon()));
+        } else {
+            sosRing.setPosition(pos);
+        }
+    }
+
+    private BitmapDescriptor sosRingIcon() {
+        int gap = dp(2), stroke = dp(4);
+        float radius = FOLLOWED_MARKER_PX / 2f + gap + stroke / 2f;
+        int size = Math.round(2 * (radius + stroke / 2f)) + 2;
+        Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(stroke);
+        p.setColor(Color.argb(89, 0xD9, 0x2D, 0x20));   // st_danger at 35%
+        new Canvas(bmp).drawCircle(size / 2f, size / 2f, radius, p);
+        return BitmapDescriptorFactory.fromBitmap(bmp);
+    }
+
+    /** Google Maps directions to where the tracker is now (else where it was when SOS was pressed). */
+    private void openDirections() {
+        LatLng pos = trail != null && trail.getMarkerPosition() != null ? trail.getMarkerPosition() : selectedPosition;
+        if (pos == null && activeSos != null && activeSos.hasPosition()) {
+            pos = new LatLng(activeSos.latitude, activeSos.longitude);
+        }
+        if (pos == null) {
+            banner.showError(R.string.st_home_no_position_yet, null);
+            return;
+        }
+        Intent nav = new Intent(Intent.ACTION_VIEW,
+                Uri.parse(String.format(Locale.US, "google.navigation:q=%.6f,%.6f", pos.latitude, pos.longitude)));
+        nav.setPackage("com.google.android.apps.maps");
+        try {
+            startActivity(nav);
+        } catch (ActivityNotFoundException e) {
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(String.format(Locale.US,
+                        "https://www.google.com/maps/dir/?api=1&destination=%.6f,%.6f", pos.latitude, pos.longitude))));
+            } catch (ActivityNotFoundException e2) {
+                banner.showError(R.string.st_error_no_maps_app, null);
+            }
+        }
+    }
+
+    /** Opens the dialer with 119 in it. Never ACTION_CALL: a stray tap must not ring the police. */
+    private void dial119() {
+        try {
+            startActivity(new Intent(Intent.ACTION_DIAL, Uri.fromParts("tel", "119", null)));
+        } catch (ActivityNotFoundException e) {
+            banner.showError(R.string.st_error_no_dialer, null);
         }
     }
 

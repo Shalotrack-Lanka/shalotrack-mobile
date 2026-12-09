@@ -172,6 +172,22 @@
     <string name="st_sos_ambulance">Ambulance (Suwa Seriya)</string>
     <string name="st_sos_call_description">Call %1$s, %2$s</string>
 
+    <!-- SOS push (boards "Device SOS: notification" and "Device SOS: tap opens Home on that vehicle") -->
+    <string name="st_channel_alerts_name">ShaloTrack Alerts</string>
+    <string name="st_channel_alerts_description">Ignition, overspeed, power, and battery alerts for your vehicle</string>
+    <string name="st_channel_sos_name">SOS alerts</string>
+    <string name="st_channel_sos_description">When the SOS button on a tracker or in the app is pressed. Kept apart from everyday alerts so it stays loud.</string>
+    <string name="st_sos_push_title">SOS: %1$s</string>
+    <string name="st_home_sos_banner_device">SOS from this vehicle’s tracker</string>
+    <string name="st_home_sos_banner_app">SOS sent from the app</string>
+    <string name="st_home_sos_banner_when_device">Pressed at %1$s · %2$s</string>
+    <string name="st_home_sos_banner_when_app">Sent at %1$s · %2$s</string>
+    <string name="st_home_sos_call_119">Call 119</string>
+    <string name="st_home_sos_call_119_description">Call 119, police emergency. Opens the dialer.</string>
+    <string name="st_home_directions">Directions</string>
+    <string name="st_home_directions_description">Directions to the vehicle in Google Maps</string>
+    <string name="st_error_no_maps_app">No app on this phone can show directions.</string>
+
     <!-- Vehicle picker -->
     <string name="st_picker_title">Choose a vehicle</string>
     <string name="st_picker_all_vehicles">All vehicles</string>

@@ -4,6 +4,7 @@ import android.app.Application;
 import android.content.pm.ApplicationInfo;
 
 import com.example.letstracklanka.data.remote.ApiClient;
+import com.example.letstracklanka.services.AppNotifications;
 import com.example.letstracklanka.ui.account.PendingDeletionRouter;
 import com.example.letstracklanka.ui.renewals.RenewalPrompt;
 import com.google.firebase.FirebaseApp;
@@ -22,6 +23,14 @@ public class ShaloTrackApp extends Application {
         PendingDeletionRouter.install(this);
 
         FirebaseApp.initializeApp(this);
+
+        // Before any push arrives: a push drawn by Android in the background uses the channel the API names
+        // (alerts or SOS), and a channel that does not exist yet falls back to a quiet generic one.
+        try {
+            AppNotifications.createChannels(this);
+        } catch (RuntimeException ignored) {
+            // A notification channel must never crash app start
+        }
 
         // Debug builds -> Debug provider; release builds -> Play Integrity
         // (two different AppCheckInstaller classes in src/debug and src/release).
