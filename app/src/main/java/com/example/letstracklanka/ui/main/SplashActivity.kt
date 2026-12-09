@@ -11,8 +11,11 @@ import android.widget.ImageView
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
 import com.example.letstracklanka.R
+import com.example.letstracklanka.services.AppNotifications
 import com.example.letstracklanka.ui.auth.RouteAfterLoginActivity
+import com.example.letstracklanka.utils.SosAlert
 import com.google.firebase.auth.FirebaseAuth
+import java.time.Instant
 
 /**
  * SplashActivity — app entry point, owns Firebase auth routing.
@@ -43,6 +46,13 @@ import com.google.firebase.auth.FirebaseAuth
  *   Logged in + email linked  →  MainActivity (→ HomeActivity)
  *   Logged in, no email       →  RouteAfterLoginActivity (server decides: app or registration)
  *   Not logged in             →  WelcomeActivity
+ *
+ * ── SOS notification tapped (boards "Device SOS") ──────────────────────
+ *   The push data arrives as extras. It is checked (SosAlert) and handed to
+ *   HomeActivity, which acts on it only for one of the customer's own
+ *   vehicles. Signed in with an email: straight to Home, no animation wait
+ *   and no MainActivity step. Any other route still reaches Home after
+ *   sign-in and the SOS waits for it there.
  *
  * ── Custom animation rationale ──────────────────────────────────────────
  *   installSplashScreen() / windowSplashScreenAnimatedIcon constrains the
@@ -78,10 +88,16 @@ class SplashActivity : AppCompatActivity() {
         wordmark  = findViewById(R.id.splashWordmark)
         tagline   = findViewById(R.id.splashTagline)
 
-        // Resolve auth state immediately (synchronous cached read — no network).
-        val destination = resolveDestination()
+        // An SOS notification tap: never wait on an animation in an emergency.
+        val sos = SosAlert.from(AppNotifications.sosData(intent), Instant.now())
+        SosAlert.offer(sos)
 
-        // Kick off the animation sequence, then navigate after TOTAL_SPLASH_MS.
+        // Resolve auth state immediately (synchronous cached read — no network).
+        val destination = resolveDestination(sos != null)
+        val signedIn = FirebaseAuth.getInstance().currentUser != null
+        val delayMs = if (sos != null && signedIn) 0L else TOTAL_SPLASH_MS
+
+        // Kick off the animation sequence, then navigate after TOTAL_SPLASH_MS (at once for an SOS).
         playEntranceAnimation()
 
         logo.postDelayed({
@@ -91,7 +107,7 @@ class SplashActivity : AppCompatActivity() {
             // Smooth cross-fade into the next screen
             @Suppress("DEPRECATION")
             overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
-        }, TOTAL_SPLASH_MS)
+        }, delayMs)
     }
 
     // ── Animation ────────────────────────────────────────────────────────
@@ -210,7 +226,7 @@ class SplashActivity : AppCompatActivity() {
      *   │ Not logged in                │ WelcomeActivity          │
      *   └──────────────────────────────┴──────────────────────────┘
      */
-    private fun resolveDestination(): Intent {
+    private fun resolveDestination(sos: Boolean): Intent {
         val user = FirebaseAuth.getInstance().currentUser
         return when {
             user == null -> {
@@ -220,6 +236,12 @@ class SplashActivity : AppCompatActivity() {
                 // No verified email on this sign-in. Do NOT assume a new customer: ask the server
                 // first, so people who already registered are not sent through the form again.
                 Intent(this, RouteAfterLoginActivity::class.java).apply {
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
+                }
+            }
+            sos -> {
+                // Skip MainActivity's 3 s loading screen: the SOS vehicle opens on Home at once.
+                Intent(this, HomeActivity::class.java).apply {
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK
                 }
             }

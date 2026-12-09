@@ -14,5 +14,16 @@
 .cxx
 local.properties
 
-
+# Signing material: never in the repo (Play signing keys live with Suwen only)
 shalotrack-release.jks
+*.jks
+*.keystore
+*.p12
+keystore.properties
+key.properties
+.env
+
+# JVM crash and heap dumps (the Gradle daemon running out of memory writes these into the repo root)
+hs_err_pid*.log
+replay_pid*.log
+*.hprof
